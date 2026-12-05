@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: theekshana-motors-api
+  data:
+    mongodb:
+      uri: ${MONGODB_URI:mongodb://localhost:27017/theekshana_motors}
+      database: ${MONGODB_DATABASE:theekshana_motors}
+      auto-index-creation: true
+  jackson:
+    default-property-inclusion: non_null
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: never
+garage:
+  jwt:
+    secret: ${JWT_SECRET:}
+    access-token-minutes: ${JWT_ACCESS_TOKEN_MINUTES:30}
+  cors:
+    allowed-origin: ${FRONTEND_ORIGIN:http://localhost:5173}

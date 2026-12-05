@@ -1,0 +1,1478 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Bell,
+  BriefcaseBusiness,
+  CalendarDays,
+  CarFront,
+  Check,
+  ChevronDown,
+  CircleHelp,
+  ClipboardList,
+  Clock3,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Gauge,
+  LayoutDashboard,
+  LogOut,
+  Mail,
+  Menu,
+  Package,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  UserPlus,
+  UsersRound,
+  Wrench,
+  X,
+} from 'lucide-react'
+import { api, setAuthTokens, type ApiError } from './api'
+import './App.css'
+const StatusChart = lazy(() => import('./components/StatusChart'))
+
+type Role = 'ADMIN' | 'MECHANIC' | 'RECEPTIONIST' | 'CUSTOMER'
+type User = { id: string; fullName: string; email: string; role: Role }
+type JobStatus =
+  | 'PENDING_APPOINTMENT'
+  | 'CHECKED_IN'
+  | 'IN_PROGRESS'
+  | 'AWAITING_PARTS'
+  | 'QUALITY_CHECK'
+  | 'COMPLETED'
+  | 'DELIVERED'
+type Vehicle = {
+  id: string
+  ownerId: string
+  licensePlate: string
+  make: string
+  model: string
+  year: number
+  mileage: number
+}
+type Job = {
+  id: string
+  vehicleId: string
+  vehicleLabel: string
+  customerId: string
+  assignedMechanicId: string | null
+  assignedMechanicName: string | null
+  requestedService: string
+  appointmentAt: string
+  status: JobStatus
+  usedParts: { sku: string; name: string; quantity: number }[]
+  statusHistory: { status: JobStatus; changedAt: string }[]
+  diagnosticNote: string | null
+  diagnosticNoteUpdatedAt: string | null
+  diagnosticNoteUpdatedBy: string | null
+  damagePhotos: string[]
+  createdAt: string
+}
+type MechanicOption = { id: string; fullName: string }
+type StaffAccount = { id: string; fullName: string; email: string; phone: string | null; role: 'MECHANIC' | 'RECEPTIONIST' }
+type CustomerAccount = { id: string; fullName: string; email: string; phone: string | null; role: 'CUSTOMER' }
+type Part = {
+  id: string
+  sku: string
+  name: string
+  category: string
+  unitPrice: number
+  stockQuantity: number
+  reorderLevel: number
+  lowStock: boolean
+  imageUrl: string | null
+}
+type Summary = {
+  activeJobs: number
+  completedToday: number
+  lowStockItems: number
+  lowStock: Part[]
+  statusBreakdown: { status: string; count: number }[]
+}
+type AuditLog = {
+  id: string
+  actorId: string
+  actorRole: string
+  action: string
+  targetCollection: string
+  targetId: string
+  beforeSummary: string | null
+  afterSummary: string | null
+  timestamp: string
+}
+type AuditPage = { content: AuditLog[]; number: number; totalPages: number; totalElements: number }
+type Page = 'Overview' | 'Job cards' | 'Vehicles' | 'Inventory' | 'Customers' | 'Team' | 'Audit Logs'
+
+const statusNames: Record<JobStatus, string> = {
+  PENDING_APPOINTMENT: 'Requested',
+  CHECKED_IN: 'Checked in',
+  IN_PROGRESS: 'In progress',
+  AWAITING_PARTS: 'Awaiting parts',
+  QUALITY_CHECK: 'Quality check',
+  COMPLETED: 'Completed',
+  DELIVERED: 'Delivered',
+}
+const currency = new Intl.NumberFormat('en-LK', {
+  style: 'currency',
+  currency: 'LKR',
+  maximumFractionDigits: 0,
+})
+const imageTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+
+async function uploadImage(file: File): Promise<string> {
+  if (!imageTypes.has(file.type)) throw new Error('Choose a JPEG, PNG, GIF, or WebP image.')
+  if (file.size === 0 || file.size > 5 * 1024 * 1024) throw new Error('Images must be smaller than 5 MB.')
+  const base64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Could not read the selected image.'))
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Could not read the selected image.'))
+        return
+      }
+      const separator = reader.result.indexOf(',')
+      if (separator < 0) {
+        reject(new Error('Could not encode the selected image.'))
+        return
+      }
+      resolve(reader.result.slice(separator + 1))
+    }
+    reader.readAsDataURL(file)
+  })
+  const result = await api<{ url: string }>('/upload', {
+    method: 'POST',
+    body: JSON.stringify({ filename: file.name, contentType: file.type, base64 }),
+  })
+  return result.url
+}
+const dateTime = new Intl.DateTimeFormat('en-LK', {
+  day: '2-digit',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+const auditTimestamp = new Intl.DateTimeFormat('en-LK', {
+  year: 'numeric',
+  month: 'short',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+const todayLabel = new Intl.DateTimeFormat('en-LK', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+}).format(new Date())
+const currentYear = new Date().getFullYear()
+const earliestAppointment = new Date(Date.now() + 60_000).toISOString().slice(0, 16)
+
+function getStoredUser(): User | null {
+  const saved = localStorage.getItem('garage_user')
+  if (!saved) return null
+  try {
+    return JSON.parse(saved) as User
+  } catch {
+    localStorage.removeItem('garage_user')
+    return null
+  }
+}
+
+function initials(name: string) {
+  return name
+    .split(' ')
+    .slice(0, 2)
+    .map((word) => word[0])
+    .join('')
+    .toUpperCase()
+}
+
+function loadGarageData() {
+  return Promise.all([
+    api<Job[]>('/jobs'),
+    api<Vehicle[]>('/vehicles'),
+    api<Summary>('/dashboard/summary'),
+    api<Part[]>('/parts'),
+  ])
+}
+
+function App() {
+  const [user, setUser] = useState<User | null>(getStoredUser)
+  const [page, setPage] = useState<Page>('Overview')
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [vehicles, setVehicles] = useState<Vehicle[]>([])
+  const [parts, setParts] = useState<Part[]>([])
+  const [summary, setSummary] = useState<Summary>({
+    activeJobs: 0,
+    completedToday: 0,
+    lowStockItems: 0,
+    lowStock: [],
+    statusBreakdown: [],
+  })
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [modal, setModal] = useState<'vehicle' | 'appointment' | 'part' | 'partUsage' | 'customerVehicle' | null>(null)
+  const [jobAction, setJobAction] = useState<{ kind: 'assign' | 'diagnostic'; job: Job } | null>(null)
+  const [editingPart, setEditingPart] = useState<Part | null>(null)
+  const [photoBusyJobId, setPhotoBusyJobId] = useState<string | null>(null)
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [authNotice, setAuthNotice] = useState('')
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const notificationRef = useRef<HTMLDivElement>(null)
+
+  const refresh = useCallback(async () => {
+    if (!user) return
+    try {
+      const [jobData, vehicleData, summaryData, partData] = await loadGarageData()
+      setError('')
+      setJobs(jobData)
+      setVehicles(vehicleData)
+      setSummary(summaryData)
+      setParts(partData)
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Could not load garage data. Check the API connection.')
+    } finally {
+      setLoading(false)
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+    void loadGarageData()
+      .then(([jobData, vehicleData, summaryData, partData]) => {
+        if (!active) return
+        setError('')
+        setJobs(jobData)
+        setVehicles(vehicleData)
+        setSummary(summaryData)
+        setParts(partData)
+      })
+      .catch((reason: unknown) => {
+        if (active) setError((reason as ApiError).message || 'Could not load garage data. Check the API connection.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 30_000)
+    return () => window.clearInterval(interval)
+  }, [refresh, user])
+
+  useEffect(() => {
+    const expireSession = () => {
+      localStorage.removeItem('garage_user')
+      setUser(null)
+      setJobs([])
+      setVehicles([])
+      setParts([])
+    }
+    window.addEventListener('garage:session-expired', expireSession)
+    return () => window.removeEventListener('garage:session-expired', expireSession)
+  }, [])
+
+  useEffect(() => {
+    if (!notificationsOpen) return
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && !notificationRef.current?.contains(event.target)) {
+        setNotificationsOpen(false)
+      }
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotificationsOpen(false)
+    }
+    document.addEventListener('mousedown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [notificationsOpen])
+
+  const roleLabel = user?.role === 'ADMIN' ? 'Administrator'
+    : user?.role === 'MECHANIC' ? 'Mechanic'
+      : user?.role === 'RECEPTIONIST' ? 'Reception'
+        : 'Customer'
+  const activeJobs = useMemo(() => jobs.filter((job) => !['COMPLETED', 'DELIVERED'].includes(job.status)), [jobs])
+  const notificationItems = useMemo(() => {
+    const items: { id: string; title: string; detail: string; at: string; page: Page; tone: string }[] = []
+    if (!user) return items
+    if (user.role === 'ADMIN') {
+      summary.lowStock.forEach((part) => items.push({
+        id: `stock-${part.id}`,
+        title: part.stockQuantity === 0 ? 'Part out of stock' : 'Low stock alert',
+        detail: `${part.name} · ${part.stockQuantity} remaining`,
+        at: '',
+        page: 'Inventory',
+        tone: 'notification-rose',
+      }))
+    }
+    if (user.role === 'ADMIN' || user.role === 'RECEPTIONIST') {
+      jobs.filter((job) => job.status === 'PENDING_APPOINTMENT').forEach((job) => items.push({
+        id: `appointment-${job.id}`,
+        title: 'New appointment request',
+        detail: `${job.vehicleLabel} · ${job.requestedService}`,
+        at: job.createdAt,
+        page: 'Job cards',
+        tone: 'notification-gold',
+      }))
+    } else {
+      activeJobs.forEach((job) => items.push({
+        id: `job-${job.id}`,
+        title: user.role === 'CUSTOMER' ? 'Service status update' : 'Assigned job in progress',
+        detail: `${job.vehicleLabel} · ${statusNames[job.status]}`,
+        at: job.createdAt,
+        page: 'Job cards',
+        tone: 'notification-blue',
+      }))
+    }
+    return items.slice(0, 12)
+  }, [activeJobs, jobs, summary.lowStock, user])
+
+  async function signOut() {
+    const refreshToken = localStorage.getItem('garage_refresh_token')
+    if (refreshToken) {
+      try {
+        await api('/auth/logout', {
+          method: 'POST',
+          auth: false,
+          body: JSON.stringify({ refreshToken }),
+        })
+      } catch {
+        setAuthNotice('Could not revoke your refresh session. Please sign in again when online and retry.')
+      }
+    }
+    localStorage.removeItem('garage_user')
+    setAuthTokens(null, null)
+    setUser(null)
+    setJobs([])
+    setVehicles([])
+    setParts([])
+  }
+
+  const handleError = useCallback((reason: unknown) => {
+    setError((reason as ApiError).message || 'Something went wrong. Please try again.')
+  }, [])
+
+  async function handleStatus(job: Job, status: JobStatus) {
+    try {
+      await api<Job>(`/jobs/${job.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
+      setNotice(`Job updated to ${statusNames[status].toLowerCase()}.`)
+      await refresh()
+    } catch (reason) {
+      handleError(reason)
+    }
+  }
+
+  async function handleUploadDamagePhotos(job: Job, files: File[]) {
+    setPhotoBusyJobId(job.id)
+    let uploaded = 0
+    let failed = false
+    let failure: unknown
+    try {
+      for (const file of files) {
+        const url = await uploadImage(file)
+        await api(`/jobs/${job.id}/damage-photos`, {
+          method: 'POST',
+          body: JSON.stringify({ url }),
+        })
+        uploaded += 1
+      }
+    } catch (reason) {
+      failed = true
+      failure = reason
+    } finally {
+      setPhotoBusyJobId(null)
+    }
+    await refresh()
+    if (failed) handleError(failure)
+    else setNotice(`${uploaded} damage ${uploaded === 1 ? 'photo' : 'photos'} uploaded.`)
+  }
+
+  async function handleRemoveDamagePhoto(job: Job, photoUrl: string) {
+    setPhotoBusyJobId(job.id)
+    try {
+      const imageId = photoUrl.slice(photoUrl.lastIndexOf('/') + 1)
+      await api(`/jobs/${job.id}/damage-photos/${encodeURIComponent(imageId)}`, { method: 'DELETE' })
+      setNotice('Damage photo removed.')
+      await refresh()
+    } catch (reason) {
+      handleError(reason)
+    } finally {
+      setPhotoBusyJobId(null)
+    }
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        notice={authNotice}
+        onAuthenticated={(authenticatedUser, token, refreshToken) => {
+          setAuthTokens(token, refreshToken)
+          localStorage.setItem('garage_user', JSON.stringify(authenticatedUser))
+          setAuthNotice('')
+          setLoading(true)
+          setUser(authenticatedUser)
+        }}
+      />
+    )
+  }
+
+  const pages: { name: Page; icon: typeof LayoutDashboard; count?: number }[] = [
+    { name: 'Overview', icon: LayoutDashboard },
+    { name: 'Job cards', icon: ClipboardList, count: activeJobs.length },
+    { name: 'Vehicles', icon: CarFront },
+    ...(user.role !== 'CUSTOMER' ? [{ name: 'Inventory' as Page, icon: Package }] : []),
+    ...(user.role === 'ADMIN' || user.role === 'RECEPTIONIST'
+      ? [{ name: 'Customers' as Page, icon: UsersRound }]
+      : []),
+    ...(user.role === 'ADMIN' ? [{ name: 'Team' as Page, icon: UsersRound }] : []),
+    ...(user.role === 'ADMIN' ? [{ name: 'Audit Logs' as Page, icon: FileText }] : []),
+  ]
+
+  return (
+    <div className="app-shell">
+      {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
+      <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
+        <div className="brand-lockup">
+          <div className="brand-mark"><Wrench size={20} strokeWidth={2.2} /></div>
+          <div>
+            <div className="brand-name">THEEKSHANA</div>
+            <div className="brand-subtitle">MOTORS · GARAGE</div>
+          </div>
+          <button className="sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close navigation"><X size={18} /></button>
+        </div>
+
+        <div className="workspace-label">WORKSPACE</div>
+        <nav className="primary-nav" aria-label="Main navigation">
+          {pages.map(({ name, icon: Icon, count }) => (
+            <button key={name} className={`nav-item ${page === name ? 'nav-item-active' : ''}`} onClick={() => { setPage(name); setSidebarOpen(false) }}>
+              <Icon size={18} strokeWidth={1.8} />
+              <span>{name}</span>
+              {count !== undefined && count > 0 && <span className="nav-count">{count}</span>}
+            </button>
+          ))}
+        </nav>
+
+        {user.role !== 'CUSTOMER' && (
+          <>
+            <div className="workspace-label nav-section-label">MANAGE</div>
+            <nav className="primary-nav" aria-label="Management">
+              <button className="nav-item" onClick={() => { setPage('Overview'); setSidebarOpen(false) }}><Activity size={18} strokeWidth={1.8} /><span>Reports & analytics</span></button>
+            </nav>
+          </>
+        )}
+
+        <div className="sidebar-bottom">
+          <div className="help-card">
+            <div className="help-icon"><CircleHelp size={17} /></div>
+            <div><strong>Need a hand?</strong><span>Our team is here to help.</span></div>
+            <ArrowRight size={15} />
+          </div>
+          <div className="sidebar-user">
+            <div className="avatar avatar-sidebar">{initials(user.fullName)}</div>
+            <div className="sidebar-user-meta"><strong>{user.fullName}</strong><span>{roleLabel}</span></div>
+            <button className="icon-button user-menu-button" title="Sign out" onClick={signOut}><LogOut size={17} /></button>
+          </div>
+          <div className="sidebar-version">THEEKSHANA MOTORS <span>·</span> v1.0</div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button className="mobile-menu icon-button" onClick={() => setSidebarOpen(true)} aria-label="Open navigation"><Menu size={21} /></button>
+            <div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>{page}</strong></div>
+          </div>
+          <div className="topbar-actions">
+            <div className="today-label"><CalendarDays size={15} />{todayLabel}</div>
+            <div className="notification-wrap" ref={notificationRef}>
+              <button className="icon-button notification-button" aria-label="Notifications"
+                aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>
+                <Bell size={18} />
+                {notificationItems.length > 0 && <span className="notification-count">{notificationItems.length}</span>}
+              </button>
+              {notificationsOpen && <div className="notification-panel" role="dialog" aria-label="Notifications">
+                <div className="notification-panel-head"><div><strong>Notifications</strong><span>Live workshop alerts</span></div><button className="icon-button" onClick={() => setNotificationsOpen(false)} aria-label="Close notifications"><X size={16} /></button></div>
+                {notificationItems.length ? <div className="notification-list">{notificationItems.map((item) => <button className="notification-item" key={item.id} onClick={() => { setPage(item.page); setNotificationsOpen(false) }}>
+                  <span className={`notification-item-icon ${item.tone}`}>{item.page === 'Inventory' ? <Package size={15} /> : <CalendarDays size={15} />}</span>
+                  <span className="notification-item-copy"><strong>{item.title}</strong><span>{item.detail}</span><small>{item.at ? dateTime.format(new Date(item.at)) : 'Stock needs attention'}</small></span>
+                  <ArrowRight size={14} />
+                </button>)}</div> : <div className="notification-empty"><span className="notification-empty-icon"><Check size={17} /></span><strong>All caught up</strong><span>New job and stock alerts will appear here.</span></div>}
+                <div className="notification-foot">Updates refresh automatically while this workspace is open.</div>
+              </div>}
+            </div>
+            <div className="topbar-divider" />
+            <button className="topbar-profile" onClick={signOut} title="Sign out">
+              <div className="avatar avatar-small">{initials(user.fullName)}</div>
+              <div className="profile-details"><strong>{user.fullName}</strong><span>{roleLabel}</span></div>
+              <ChevronDown size={15} />
+            </button>
+          </div>
+        </header>
+
+        <div className="content-wrap">
+          {error && <div className="alert alert-error"><ShieldCheck size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={16} /></button></div>}
+          {notice && <div className="alert alert-success"><Check size={17} /><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={16} /></button></div>}
+          {page === 'Overview' && (
+            <Overview
+              user={user}
+              jobs={jobs}
+              vehicles={vehicles}
+              summary={summary}
+              loading={loading}
+              onNavigate={setPage}
+              onStatus={handleStatus}
+              onAddVehicle={() => setModal('vehicle')}
+              onRequestService={() => setModal('appointment')}
+              onAddPart={() => setModal('part')}
+              onUsePart={() => setModal('partUsage')}
+            />
+          )}
+          {page === 'Job cards' && <JobCards jobs={jobs} user={user} onStatus={handleStatus} loading={loading}
+            onAssign={(job) => setJobAction({ kind: 'assign', job })}
+            onEditDiagnostic={(job) => setJobAction({ kind: 'diagnostic', job })}
+            onUploadPhotos={handleUploadDamagePhotos} onRemovePhoto={handleRemoveDamagePhoto}
+            photoBusyJobId={photoBusyJobId} />}
+          {page === 'Vehicles' && <Vehicles vehicles={vehicles} user={user} onAdd={() => setModal('vehicle')} onBook={() => setModal('appointment')} />}
+          {page === 'Inventory' && <Inventory parts={parts} canManage={user.role === 'ADMIN'}
+            onAdd={() => setModal('part')} onEdit={setEditingPart} />}
+          {page === 'Customers' && <Customers vehicles={vehicles} onError={handleError} onNotice={setNotice}
+            onAddVehicle={(customerId) => { setSelectedCustomerId(customerId); setModal('customerVehicle') }}
+            onBookAppointment={() => setModal('appointment')} />}
+          {page === 'Team' && <TeamManagement onError={handleError} onNotice={setNotice} />}
+          {page === 'Audit Logs' && user.role === 'ADMIN' && <AuditLogs />}
+        </div>
+      </main>
+
+      {modal && (
+        <DataModal
+          kind={modal}
+          vehicles={vehicles}
+          jobs={jobs}
+          parts={parts}
+          selectedCustomerId={selectedCustomerId}
+          onClose={() => setModal(null)}
+          onError={handleError}
+          onSaved={async (message) => { setModal(null); setNotice(message); await refresh() }}
+        />
+      )}
+      {jobAction && (
+        <JobActionModal
+          key={`${jobAction.kind}-${jobAction.job.id}`}
+          kind={jobAction.kind}
+          job={jobAction.job}
+          onClose={() => setJobAction(null)}
+          onSaved={async (message) => { setJobAction(null); setNotice(message); await refresh() }}
+        />
+      )}
+      {editingPart && (
+        <PartEditModal
+          key={editingPart.id}
+          part={editingPart}
+          onClose={() => setEditingPart(null)}
+          onSaved={async (message) => { setEditingPart(null); setNotice(message); await refresh() }}
+        />
+      )}
+    </div>
+  )
+}
+
+function AuthScreen({ onAuthenticated, notice }: { onAuthenticated: (user: User, token: string, refreshToken: string) => void; notice: string }) {
+  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [form, setForm] = useState({ fullName: '', email: '', password: '', phone: '' })
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const payload = mode === 'login'
+        ? { email: form.email, password: form.password }
+        : { fullName: form.fullName, email: form.email, password: form.password, phone: form.phone }
+      const result = await api<{ accessToken: string; refreshToken: string; user: User }>(`/auth/${mode === 'login' ? 'login' : 'register'}`, {
+        method: 'POST',
+        auth: false,
+        body: JSON.stringify(payload),
+      })
+      onAuthenticated(result.user, result.accessToken, result.refreshToken)
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Unable to sign in. Please check your details.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="auth-page">
+      <div className="auth-brand"><div className="brand-mark"><Wrench size={20} /></div><div><div className="brand-name">THEEKSHANA</div><div className="brand-subtitle">MOTORS · GARAGE</div></div></div>
+      <div className="auth-layout">
+        <section className="auth-story">
+          <div className="story-kicker"><span /> WORKSHOP OPERATIONS, REIMAGINED</div>
+          <h1>Every repair,<br />running <em>smoothly.</em></h1>
+          <p>One calm, clear workspace for your team and every vehicle in your care.</p>
+          <div className="story-stats"><div><strong>01</strong><span>Know what's<br />in the workshop</span></div><div><strong>02</strong><span>Keep every<br />customer informed</span></div><div><strong>03</strong><span>Stay ahead of<br />every moving part</span></div></div>
+          <div className="story-spark"><Sparkles size={16} /> Built for the people who keep you moving.</div>
+        </section>
+        <section className="auth-card">
+          <div className="auth-card-top"><div className="auth-card-icon"><ShieldCheck size={19} /></div><span>SECURE WORKSPACE</span></div>
+          <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
+          <p className="auth-intro">{mode === 'login' ? 'Sign in to pick up right where you left off.' : 'Join Theekshana Motors to manage your vehicle services.'}</p>
+          {error && <div className="form-error">{error}</div>}
+          <form onSubmit={submit} className="auth-form">
+            {mode === 'register' && <label>Full name<input required maxLength={100} autoComplete="name" value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} placeholder="Your name" /></label>}
+            <label>Email address<input required type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@example.com" /></label>
+            {mode === 'register' && <label>Phone number <span className="optional-label">OPTIONAL</span><input type="tel" autoComplete="tel" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="+94 77 123 4567" /></label>}
+            <label>Password<input required minLength={mode === 'register' ? 10 : 1} type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} placeholder={mode === 'register' ? 'At least 10 characters' : 'Enter your password'} /></label>
+            {mode === 'login' && <div className="forgot-password">Access is managed by your garage administrator.</div>}
+            <button className="button button-dark auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in to workspace' : 'Create customer account'}<ArrowRight size={17} /></button>
+          </form>
+          <div className="auth-switch">{mode === 'login' ? 'New to Theekshana Motors?' : 'Already have an account?'} <button onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError('') }}>{mode === 'login' ? 'Create account' : 'Sign in'}</button></div>
+          <div className="auth-footnote"><ShieldCheck size={14} /> Your account is protected with secure sign-in.</div>
+        </section>
+      </div>
+      {notice && <div className="auth-logout-notice">{notice}</div>}
+      <footer className="auth-footer"><span>© {currentYear} Theekshana Motors</span><span>Crafted for better workshop days <span className="footer-dot">·</span> Sri Lanka</span></footer>
+    </div>
+  )
+}
+
+function Overview(props: {
+  user: User
+  jobs: Job[]
+  vehicles: Vehicle[]
+  summary: Summary
+  loading: boolean
+  onNavigate: (page: Page) => void
+  onStatus: (job: Job, status: JobStatus) => void
+  onAddVehicle: () => void
+  onRequestService: () => void
+  onAddPart: () => void
+  onUsePart: () => void
+}) {
+  const { user, jobs, vehicles, summary, loading } = props
+  const customer = user.role === 'CUSTOMER'
+  const stats = customer
+    ? [
+      { label: 'My vehicles', value: vehicles.length, hint: 'Registered in your garage', icon: CarFront, tone: 'gold' },
+      { label: 'Active services', value: summary.activeJobs, hint: 'Currently in the workshop', icon: Wrench, tone: 'blue' },
+      { label: 'Service requests', value: jobs.length, hint: 'Your complete service history', icon: ClipboardList, tone: 'green' },
+    ]
+    : [
+      { label: 'Active job cards', value: summary.activeJobs, hint: 'Across the workshop today', icon: BriefcaseBusiness, tone: 'gold' },
+      { label: 'Completed today', value: summary.completedToday, hint: 'Ready for customer handover', icon: Check, tone: 'green' },
+      { label: 'Low stock alerts', value: summary.lowStockItems, hint: 'Items at or below reorder level', icon: Package, tone: 'rose' },
+      { label: 'Vehicles in care', value: new Set(jobs.filter((job) => !['DELIVERED'].includes(job.status)).map((job) => job.vehicleId)).size, hint: 'Vehicles with active work', icon: CarFront, tone: 'blue' },
+    ]
+  const chartData = summary.statusBreakdown.map((item) => ({
+    name: statusNames[item.status as JobStatus] ?? item.status.replaceAll('_', ' ').toLowerCase(),
+    total: item.count,
+  }))
+
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-line" />{customer ? 'YOUR GARAGE' : 'WORKSHOP PULSE'}</div><h1>{greeting()}, {user.fullName.split(' ')[0]}<span className="heading-period">.</span></h1><p>{customer ? 'Here’s what’s happening with your vehicles.' : 'A clear view of your workshop, right now.'}</p></div>
+        <div className="heading-actions">
+          {customer || user.role === 'RECEPTIONIST'
+            ? <button className="button button-dark" onClick={props.onRequestService}><Plus size={17} />{customer ? ' Request a service' : ' Book appointment'}</button>
+            : <button className="button button-dark" onClick={() => props.onNavigate('Job cards')}><ClipboardList size={16} /> View job cards <ArrowRight size={15} /></button>}
+        </div>
+      </div>
+
+      <section className={`stat-grid ${customer ? 'stat-grid-customer' : ''}`} aria-label="Key metrics">
+        {stats.map((stat, index) => {
+          const Icon = stat.icon
+          return <div className={`stat-card stat-${stat.tone}`} key={stat.label} style={{ animationDelay: `${index * 70}ms` }}>
+            <div className="stat-top"><span>{stat.label}</span><span className="stat-icon"><Icon size={18} strokeWidth={1.8} /></span></div>
+            <div className="stat-value">{loading ? <span className="skeleton skeleton-number" /> : stat.value}</div>
+            <div className="stat-hint"><span className="stat-trend"><ArrowUpRight size={13} /></span>{stat.hint}</div>
+          </div>
+        })}
+      </section>
+
+      <section className="dashboard-grid">
+        <div className="panel activity-panel">
+          <div className="panel-heading"><div><div className="panel-title">Workshop activity</div><div className="panel-subtitle">A live view of service progress</div></div><button className="text-button" onClick={() => props.onNavigate('Job cards')}>All job cards <ArrowRight size={14} /></button></div>
+          <div className="chart-area">
+            {chartData.length ? <Suspense fallback={<div className="empty-chart">Loading activity chart…</div>}><StatusChart data={chartData} /></Suspense> : <div className="empty-chart"><div className="empty-icon"><Activity size={20} /></div><strong>No activity to chart yet</strong><span>Job status totals will appear here as work moves through the garage.</span></div>}
+          </div>
+          <div className="chart-legend"><span><i className="legend-dot dot-blue" />Active work</span><span><i className="legend-dot dot-green" />Ready for handover</span><span className="legend-updated"><Clock3 size={13} /> Updated just now</span></div>
+        </div>
+
+        <div className="panel quick-panel">
+          <div className="panel-heading"><div><div className="panel-title">Quick actions</div><div className="panel-subtitle">The things you do most</div></div><div className="quick-spark"><Sparkles size={16} /></div></div>
+          <div className="quick-list">
+            {customer ? <>
+              <QuickAction icon={CarFront} title="Add a vehicle" caption="Register another car" onClick={props.onAddVehicle} tone="gold" />
+              <QuickAction icon={CalendarDays} title="Book a service" caption="Send a workshop request" onClick={props.onRequestService} tone="blue" />
+              <QuickAction icon={ClipboardList} title="Track a repair" caption="Check the latest job status" onClick={() => props.onNavigate('Job cards')} tone="green" />
+            </> : <>
+              <QuickAction icon={ClipboardList} title="Review job cards" caption={`${summary.activeJobs} jobs need attention`} onClick={() => props.onNavigate('Job cards')} tone="gold" />
+              <QuickAction icon={Package} title="Check inventory" caption={summary.lowStockItems ? `${summary.lowStockItems} low-stock alerts` : 'Stock levels look good'} onClick={() => props.onNavigate('Inventory')} tone="blue" />
+              {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <QuickAction icon={Wrench} title="Use a spare part" caption="Deduct stock on a job card" onClick={props.onUsePart} tone="green" />}
+              {user.role === 'ADMIN' && <QuickAction icon={Plus} title="Add spare part" caption="Update the parts catalog" onClick={props.onAddPart} tone="green" />}
+            </>}
+          </div>
+          <div className="quick-footer"><span className="quick-footer-icon"><Gauge size={14} /></span><span>Your workspace is up to date</span><i /></div>
+        </div>
+      </section>
+
+      <section className="panel jobs-panel">
+        <div className="panel-heading jobs-panel-heading"><div><div className="panel-title">{customer ? 'Your service activity' : 'Active job cards'}</div><div className="panel-subtitle">{customer ? 'Recent updates from the workshop' : 'Keep work moving through the garage'}</div></div><button className="text-button" onClick={() => props.onNavigate('Job cards')}>View all <ArrowRight size={14} /></button></div>
+        {jobs.length ? <JobTable jobs={jobs.slice(0, 5)} user={user} onStatus={props.onStatus} /> : <div className="empty-table"><div className="empty-icon"><Wrench size={20} /></div><div><strong>{customer ? 'No service requests yet' : 'The workshop is ready for its first job'}</strong><span>{customer ? 'Register a vehicle and request your first service.' : 'Job cards will show here as customers book in.'}</span></div>{customer && <button className="button button-outline" onClick={props.onRequestService}><Plus size={15} /> Request service</button>}</div>}
+      </section>
+
+      {!customer && (
+        <section className="bottom-grid">
+          <div className="panel fleet-panel"><div className="panel-heading"><div><div className="panel-title">Recently added vehicles</div><div className="panel-subtitle">Vehicles registered with the garage</div></div><button className="text-button" onClick={() => props.onNavigate('Vehicles')}>See all <ArrowRight size={14} /></button></div>
+            {vehicles.length ? <div className="compact-vehicle-list">{vehicles.slice(0, 3).map((vehicle) => <VehicleMini key={vehicle.id} vehicle={vehicle} />)}</div> : <div className="mini-empty">No vehicles registered yet.</div>}
+          </div>
+          {user.role === 'ADMIN' && <div className="panel stock-panel"><div className="panel-heading"><div><div className="panel-title">Stock watch</div><div className="panel-subtitle">Parts close to reorder level</div></div><button className="text-button" onClick={() => props.onNavigate('Inventory')}>Inventory <ArrowRight size={14} /></button></div>
+            {summary.lowStock.length ? <div className="stock-watch-list">{summary.lowStock.slice(0, 3).map((part) => <div className="stock-watch-row" key={part.id}><div className="part-dot"><Package size={15} /></div><div className="stock-watch-name"><strong>{part.name}</strong><span>{part.sku}</span></div><span className={`stock-quantity ${part.stockQuantity === 0 ? 'stock-zero' : ''}`}>{part.stockQuantity} left</span></div>)}</div> : <div className="stock-clear"><div className="stock-clear-icon"><Check size={17} /></div><div><strong>All stocked up</strong><span>No items need a reorder right now.</span></div></div>}
+          </div>}
+        </section>
+      )}
+    </>
+  )
+}
+
+function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, onUploadPhotos, onRemovePhoto, photoBusyJobId }: {
+  jobs: Job[]
+  user: User
+  onStatus: (job: Job, status: JobStatus) => void
+  loading: boolean
+  onAssign: (job: Job) => void
+  onEditDiagnostic: (job: Job) => void
+  onUploadPhotos: (job: Job, files: File[]) => void
+  onRemovePhoto: (job: Job, photoUrl: string) => void
+  photoBusyJobId: string | null
+}) {
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />SERVICE WORKFLOW</div><h1>{user.role === 'CUSTOMER' ? 'Your service timeline' : 'Job cards'}<span className="heading-period">.</span></h1><p>{user.role === 'CUSTOMER' ? 'Follow every update from check-in through handover.' : 'Track, update, and keep every repair moving.'}</p></div><div className="heading-meta"><span className="online-indicator" />{jobs.length} total records</div></div>
+    <div className="panel full-job-panel">
+      <div className="panel-heading"><div><div className="panel-title">All job cards</div><div className="panel-subtitle">Appointments and active workshop jobs</div></div><div className="table-tools"><div className="search-box"><Search size={15} /><input placeholder="Search vehicle or service" aria-label="Search job cards" onChange={(event) => {
+        const searchTerm = event.target.value.toLowerCase()
+        document.querySelectorAll<HTMLTableRowElement>('[data-job-row]').forEach((row) => {
+          row.hidden = !row.dataset.search?.includes(searchTerm)
+        })
+      }} /></div></div></div>
+      {loading ? <div className="loading-state">Loading job cards…</div> : jobs.length ? <JobTable jobs={jobs} user={user} onStatus={onStatus}
+        onAssign={onAssign} onEditDiagnostic={onEditDiagnostic} onUploadPhotos={onUploadPhotos}
+        onRemovePhoto={onRemovePhoto} photoBusyJobId={photoBusyJobId} expanded /> : <div className="empty-table"><div className="empty-icon"><ClipboardList size={20} /></div><div><strong>No job cards to show</strong><span>Service appointments will appear here when requested.</span></div></div>}
+    </div>
+  </section>
+}
+
+function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onUploadPhotos, onRemovePhoto, photoBusyJobId, expanded = false }: {
+  jobs: Job[]
+  user: User
+  onStatus: (job: Job, status: JobStatus) => void
+  onAssign?: (job: Job) => void
+  onEditDiagnostic?: (job: Job) => void
+  onUploadPhotos?: (job: Job, files: File[]) => void
+  onRemovePhoto?: (job: Job, photoUrl: string) => void
+  photoBusyJobId?: string | null
+  expanded?: boolean
+}) {
+  const canAssign = expanded && (user.role === 'ADMIN' || user.role === 'RECEPTIONIST')
+  const canEditDiagnostic = expanded && (user.role === 'ADMIN' || user.role === 'MECHANIC')
+  const canManagePhotos = expanded && user.role !== 'CUSTOMER'
+  return <div className={`table-scroll ${expanded ? 'table-scroll-expanded' : ''}`}><table className="data-table">
+    <thead><tr><th>VEHICLE / CUSTOMER</th><th>SERVICE REQUEST</th><th>APPOINTMENT</th><th>STATUS</th><th>MECHANIC</th>
+      {expanded && <th>DIAGNOSTIC NOTE</th>}
+      {expanded && <th>DAMAGE PHOTOS</th>}
+      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <th className="action-heading">UPDATE</th>}
+      {(canAssign || canEditDiagnostic || canManagePhotos) && <th className="action-heading">ACTIONS</th>}</tr></thead>
+    <tbody>{jobs.map((job, index) => <tr key={job.id} data-job-row data-search={`${job.vehicleLabel} ${job.requestedService} ${job.status}`.toLowerCase()}>
+      <td><div className="vehicle-cell"><div className={`vehicle-icon vehicle-icon-${index % 4}`}><CarFront size={17} /></div><div><strong>{job.vehicleLabel.split(' · ')[0]}</strong><span>{job.vehicleLabel.split(' · ')[1] ?? 'Vehicle'}</span></div></div></td>
+      <td><span className="service-name">{job.requestedService}</span><span className="service-id">#{job.id.slice(-6).toUpperCase()}</span></td>
+      <td><div className="appointment-cell"><CalendarDays size={14} />{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Not scheduled'}</div></td>
+      <td><StatusBadge status={job.status} /></td>
+      <td>{job.assignedMechanicName || 'Unassigned'}</td>
+      {expanded && <td className="diagnostic-cell">
+        <span>{job.diagnosticNote?.trim() || 'No diagnostic note'}</span>
+        {job.diagnosticNoteUpdatedAt && <small>Updated {dateTime.format(new Date(job.diagnosticNoteUpdatedAt))} · by {job.diagnosticNoteUpdatedBy}</small>}
+      </td>}
+      {expanded && <td className="damage-photo-cell">
+        {job.damagePhotos?.length
+          ? <div className="damage-photo-list">{job.damagePhotos.map((photoUrl) => <div className="damage-photo" key={photoUrl}>
+            <ImagePreview url={photoUrl} alt="Job damage" className="damage-photo-image" />
+            {canManagePhotos && <button className="photo-remove-button" type="button" disabled={photoBusyJobId === job.id}
+              onClick={() => onRemovePhoto?.(job, photoUrl)} aria-label="Remove damage photo" title="Remove photo"><X size={12} /></button>}
+          </div>)}</div>
+          : <span className="no-photos">No photos</span>}
+      </td>}
+      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <td className="action-cell"><select aria-label={`Update status for ${job.vehicleLabel}`} value={job.status} onChange={(event) => onStatus(job, event.target.value as JobStatus)}>{Object.entries(statusNames).map(([status, name]) => <option key={status} value={status}>{name}</option>)}</select></td>}
+      {(canAssign || canEditDiagnostic || canManagePhotos) && <td className="action-cell">
+        {canAssign && <button className="button button-quiet" onClick={() => onAssign?.(job)}><UsersRound size={14} /> Assign Mechanic</button>}
+        {canEditDiagnostic && <button className="button button-quiet" onClick={() => onEditDiagnostic?.(job)}><Pencil size={14} /> Edit Diagnostic Note</button>}
+        {canManagePhotos && <label className={`button button-quiet photo-upload-button ${photoBusyJobId === job.id ? 'is-disabled' : ''}`}>
+          <Plus size={14} /> {photoBusyJobId === job.id ? 'Uploading…' : 'Upload Damage Photo'}
+          <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple disabled={photoBusyJobId === job.id}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? [])
+              event.currentTarget.value = ''
+              if (files.length) onUploadPhotos?.(job, files)
+            }} />
+        </label>}
+      </td>}
+    </tr>)}</tbody>
+  </table></div>
+}
+
+function StatusBadge({ status }: { status: JobStatus }) {
+  return <span className={`status-badge status-${status.toLowerCase()}`}><i />{statusNames[status]}</span>
+}
+
+function ImagePreview({ url, alt, className }: { url: string; alt: string; className: string }) {
+  const [src, setSrc] = useState('')
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void api<string>(url)
+      .then((dataUri) => { if (active) setSrc(dataUri) })
+      .catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [url])
+
+  if (failed) return <span className={`${className} image-unavailable`}>Image unavailable</span>
+  return src ? <img className={className} src={src} alt={alt} /> : <span className={`${className} image-loading`}>Loading…</span>
+}
+
+function ImagePicker({ imageUrl, uploading, error, onSelect, onRemove }: {
+  imageUrl: string | null
+  uploading: boolean
+  error: string
+  onSelect: (file: File) => void
+  onRemove: () => void
+}) {
+  return <div className="image-upload-panel">
+    <span className="image-upload-title">Part image <small>OPTIONAL</small></span>
+    {imageUrl
+      ? <ImagePreview key={imageUrl} url={imageUrl} alt="Spare part preview" className="part-image-preview" />
+      : <div className="image-upload-empty"><Package size={18} /><span>No image selected</span></div>}
+    <div className="image-upload-actions">
+      <label className={`button button-quiet photo-upload-button ${uploading ? 'is-disabled' : ''}`}>
+        <Plus size={14} /> {uploading ? 'Uploading…' : 'Choose image'}
+        <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" disabled={uploading}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) onSelect(file)
+          }} />
+      </label>
+      {imageUrl && <button type="button" className="button button-quiet" onClick={onRemove} disabled={uploading}>Remove image</button>}
+    </div>
+    {error && <span className="image-upload-error" role="alert">{error}</span>}
+    <small className="image-upload-help">JPEG, PNG, GIF, or WebP · maximum 5 MB</small>
+  </div>
+}
+
+function Vehicles({ vehicles, user, onAdd, onBook }: { vehicles: Vehicle[]; user: User; onAdd: () => void; onBook: () => void }) {
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />GARAGE DIRECTORY</div><h1>{user.role === 'CUSTOMER' ? 'Your vehicles' : 'Vehicles'}<span className="heading-period">.</span></h1><p>{user.role === 'CUSTOMER' ? 'All your registered vehicles, together in one place.' : 'A complete record of the vehicles in your care.'}</p></div>{user.role === 'CUSTOMER' && <button className="button button-dark" onClick={onAdd}><Plus size={17} /> Add vehicle</button>}</div>
+    {vehicles.length ? <div className="vehicle-grid">{vehicles.map((vehicle, index) => <article className="vehicle-card" key={vehicle.id}><div className="vehicle-card-top"><div className={`vehicle-large-icon vehicle-icon-${index % 4}`}><CarFront size={22} /></div><span className="vehicle-year">{vehicle.year}</span></div><h3>{vehicle.make} {vehicle.model}</h3><div className="license-plate">{vehicle.licensePlate}</div><div className="vehicle-card-footer"><span><Gauge size={14} />{vehicle.mileage.toLocaleString()} km</span>{user.role === 'CUSTOMER' && <button className="vehicle-book-button" onClick={onBook}>Book service <ArrowRight size={14} /></button>}</div></article>)}</div> : <div className="panel page-empty"><div className="empty-icon"><CarFront size={21} /></div><h3>No vehicles registered</h3><p>{user.role === 'CUSTOMER' ? 'Add a vehicle to start your service history and request maintenance.' : 'Customer vehicles will appear here after registration.'}</p>{user.role === 'CUSTOMER' && <button className="button button-dark" onClick={onAdd}><Plus size={16} /> Register a vehicle</button>}</div>}
+  </section>
+}
+
+function Customers({ vehicles, onError, onNotice, onAddVehicle, onBookAppointment }: {
+  vehicles: Vehicle[]
+  onError: (reason: unknown) => void
+  onNotice: (message: string) => void
+  onAddVehicle: (customerId: string) => void
+  onBookAppointment: () => void
+}) {
+  const [customers, setCustomers] = useState<CustomerAccount[]>([])
+  const [loading, setLoading] = useState(true)
+  const [showForm, setShowForm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [form, setForm] = useState({ fullName: '', email: '', temporaryPassword: '', phone: '' })
+
+  const loadCustomers = useCallback(async () => {
+    try {
+      setCustomers(await api<CustomerAccount[]>('/users/customers'))
+    } catch (reason) {
+      onError(reason)
+    } finally {
+      setLoading(false)
+    }
+  }, [onError])
+
+  useEffect(() => {
+    let active = true
+    void api<CustomerAccount[]>('/users/customers')
+      .then((result) => { if (active) setCustomers(result) })
+      .catch((reason: unknown) => { if (active) onError(reason) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [onError])
+
+  async function createCustomer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await api('/users/customers', { method: 'POST', body: JSON.stringify(form) })
+      setForm({ fullName: '', email: '', temporaryPassword: '', phone: '' })
+      setShowForm(false)
+      onNotice('Customer account created.')
+      await loadCustomers()
+    } catch (reason) {
+      onError(reason)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />FRONT DESK</div><h1>Customers<span className="heading-period">.</span></h1><p>Manage customer accounts, vehicle records, and service bookings.</p></div><div className="heading-actions"><button className="button button-outline" onClick={onBookAppointment}><CalendarDays size={16} /> Book appointment</button><button className="button button-dark" onClick={() => setShowForm((open) => !open)}><UserPlus size={16} /> Add customer</button></div></div>
+    {showForm && <div className="panel management-form-panel"><div className="management-form-heading"><div><div className="panel-title">Create customer account</div><div className="panel-subtitle">A temporary password is required; share it with the customer securely.</div></div><button className="icon-button" onClick={() => setShowForm(false)} aria-label="Close customer form"><X size={17} /></button></div><form className="management-form" onSubmit={createCustomer}>
+      <label className="field-label">Full name<input required maxLength={100} value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} /></label>
+      <label className="field-label">Email<input required type="email" maxLength={254} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+      <label className="field-label">Temporary password<input required type="password" minLength={10} maxLength={72} value={form.temporaryPassword} onChange={(event) => setForm({ ...form, temporaryPassword: event.target.value })} /></label>
+      <label className="field-label">Phone <span className="optional-label">OPTIONAL</span><input type="tel" maxLength={30} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+      <button className="button button-dark" disabled={busy}>{busy ? 'Creating…' : 'Create customer'}<ArrowRight size={15} /></button>
+    </form></div>}
+    <div className="panel customer-list-panel"><div className="panel-heading"><div><div className="panel-title">Customer directory</div><div className="panel-subtitle">{customers.length} active customer accounts</div></div><div className="customer-total"><UsersRound size={15} />{customers.length}</div></div>
+      {loading ? <div className="loading-state">Loading customers…</div> : customers.length ? <div className="table-scroll"><table className="data-table customer-table"><thead><tr><th>CUSTOMER</th><th>CONTACT</th><th>VEHICLES</th><th>ACTIONS</th></tr></thead><tbody>{customers.map((customer) => {
+        const ownedVehicles = vehicles.filter((vehicle) => vehicle.ownerId === customer.id)
+        return <tr key={customer.id}><td><div className="customer-name-cell"><div className="avatar customer-avatar">{initials(customer.fullName)}</div><div><strong>{customer.fullName}</strong><span>{customer.email}</span></div></div></td><td><span className="customer-contact">{customer.phone ? <><Phone size={13} />{customer.phone}</> : <><Mail size={13} />{customer.email}</>}</span></td><td>{ownedVehicles.length} {ownedVehicles.length === 1 ? 'vehicle' : 'vehicles'}</td><td><div className="customer-actions"><button className="button button-quiet" onClick={() => onAddVehicle(customer.id)}><Plus size={14} /> Vehicle</button><button className="button button-quiet" onClick={onBookAppointment}><CalendarDays size={14} /> Book</button></div></td></tr>
+      })}</tbody></table></div> : <div className="empty-table"><div className="empty-icon"><UsersRound size={20} /></div><div><strong>No customer accounts yet</strong><span>Add a customer account to register vehicles or book appointments.</span></div></div>}
+    </div>
+    <div className="customer-page-foot"><ShieldCheck size={14} /> Customer accounts are created with a temporary password. Share it directly and securely.</div>
+  </section>
+}
+
+function TeamManagement({ onError, onNotice }: { onError: (reason: unknown) => void; onNotice: (message: string) => void }) {
+  const [staff, setStaff] = useState<StaffAccount[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [form, setForm] = useState({
+    fullName: '',
+    email: '',
+    temporaryPassword: '',
+    phone: '',
+    role: 'MECHANIC' as StaffAccount['role'],
+  })
+
+  const loadStaff = useCallback(async () => {
+    try {
+      setStaff(await api<StaffAccount[]>('/users/staff'))
+    } catch (reason) {
+      onError(reason)
+    } finally {
+      setLoading(false)
+    }
+  }, [onError])
+
+  useEffect(() => {
+    let active = true
+    void api<StaffAccount[]>('/users/staff')
+      .then((result) => { if (active) setStaff(result) })
+      .catch((reason: unknown) => { if (active) onError(reason) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [onError])
+
+  async function createStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await api('/users/staff', { method: 'POST', body: JSON.stringify(form) })
+      setForm({ fullName: '', email: '', temporaryPassword: '', phone: '', role: 'MECHANIC' })
+      onNotice(`${form.role === 'MECHANIC' ? 'Mechanic' : 'Reception'} account created.`)
+      await loadStaff()
+    } catch (reason) {
+      onError(reason)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />PEOPLE & ACCESS</div><h1>Team accounts<span className="heading-period">.</span></h1><p>Create staff logins with workshop-specific permissions.</p></div><div className="heading-meta"><span className="online-indicator" />{staff.length} active staff</div></div>
+    <div className="team-layout">
+      <div className="panel team-create-panel"><div className="panel-heading"><div><div className="panel-title">Add a staff member</div><div className="panel-subtitle">Temporary passwords require at least 10 characters.</div></div><span className="team-form-icon"><UserPlus size={17} /></span></div>
+        <form className="team-form" onSubmit={createStaff}>
+          <label className="field-label">Account type<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as StaffAccount['role'] })}><option value="MECHANIC">Mechanic</option><option value="RECEPTIONIST">Reception</option></select></label>
+          <label className="field-label">Full name<input required maxLength={100} value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} /></label>
+          <label className="field-label">Email<input required type="email" maxLength={254} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+          <label className="field-label">Temporary password<input required type="password" minLength={10} maxLength={72} value={form.temporaryPassword} onChange={(event) => setForm({ ...form, temporaryPassword: event.target.value })} /></label>
+          <label className="field-label">Phone <span className="optional-label">OPTIONAL</span><input type="tel" maxLength={30} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+          <div className="team-role-note">{form.role === 'MECHANIC' ? 'Mechanics can update assigned jobs, log diagnostics, and issue parts.' : 'Reception can manage customers, vehicles, and appointments; they cannot change job stages or inventory.'}</div>
+          <button className="button button-dark" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}<ArrowRight size={15} /></button>
+        </form>
+      </div>
+      <div className="panel team-list-panel"><div className="panel-heading"><div><div className="panel-title">Active staff</div><div className="panel-subtitle">Workshop and front-desk access</div></div><div className="customer-total"><UsersRound size={15} />{staff.length}</div></div>
+        {loading ? <div className="loading-state">Loading staff…</div> : staff.length ? <div className="staff-list">{staff.map((account) => <div className="staff-row" key={account.id}><div className={`avatar staff-avatar ${account.role === 'RECEPTIONIST' ? 'staff-avatar-reception' : ''}`}>{initials(account.fullName)}</div><div className="staff-details"><strong>{account.fullName}</strong><span>{account.email}{account.phone ? ` · ${account.phone}` : ''}</span></div><span className={`role-chip ${account.role === 'RECEPTIONIST' ? 'role-chip-reception' : ''}`}>{account.role === 'MECHANIC' ? 'Mechanic' : 'Reception'}</span></div>)}</div> : <div className="empty-table"><div className="empty-icon"><UsersRound size={20} /></div><div><strong>No staff accounts yet</strong><span>Create mechanic and reception logins here.</span></div></div>}
+        <div className="team-security-note"><ShieldCheck size={15} /><span>Passwords are hashed before storage. Staff cannot create or promote accounts.</span></div>
+      </div>
+    </div>
+  </section>
+}
+
+function Inventory({ parts, canManage, onAdd, onEdit }: {
+  parts: Part[]
+  canManage: boolean
+  onAdd: () => void
+  onEdit: (part: Part) => void
+}) {
+  const [search, setSearch] = useState('')
+  const low = parts.filter((part) => part.lowStock).length
+  const visibleParts = parts.filter((part) =>
+    `${part.name} ${part.sku}`.toLowerCase().includes(search.trim().toLowerCase()))
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />PARTS & SUPPLIES</div><h1>Inventory<span className="heading-period">.</span></h1><p>Stay on top of the parts that keep the workshop moving.</p></div>{canManage && <button className="button button-dark" onClick={onAdd}><Plus size={17} /> Add spare part</button>}</div>
+    <div className="inventory-overview"><div className="inventory-stat"><span className="inventory-stat-icon inventory-icon-blue"><Package size={17} /></span><div><strong>{parts.length}</strong><span>Catalog items</span></div></div><div className="inventory-stat"><span className="inventory-stat-icon inventory-icon-rose"><Bell size={17} /></span><div><strong>{low}</strong><span>Low stock alerts</span></div></div><div className="inventory-stat"><span className="inventory-stat-icon inventory-icon-green"><ArrowDownRight size={17} /></span><div><strong>{parts.reduce((sum, part) => sum + part.stockQuantity, 0)}</strong><span>Units on hand</span></div></div></div>
+    <div className="panel full-job-panel"><div className="panel-heading"><div><div className="panel-title">Spare parts catalog</div><div className="panel-subtitle">Live stock levels and unit prices · LKR</div></div><div className="search-box"><Search size={15} /><input placeholder="Find a part" aria-label="Search parts" value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
+      {visibleParts.length ? <div className="table-scroll"><table className="data-table parts-table"><thead><tr><th>PART / SKU</th><th>CATEGORY</th><th>UNIT PRICE</th><th>IN STOCK</th><th>REORDER AT</th><th>STATUS</th>{canManage && <th>ACTIONS</th>}</tr></thead><tbody>{visibleParts.map((part) => <tr key={part.id} data-part-row data-search={`${part.name} ${part.sku} ${part.category}`.toLowerCase()}><td><div className="part-name-cell"><div className="part-dot">{part.imageUrl ? <ImagePreview url={part.imageUrl} alt={part.name} className="part-thumbnail" /> : <Package size={15} />}</div><div><strong>{part.name}</strong><span>{part.sku}</span></div></div></td><td>{part.category}</td><td>{currency.format(part.unitPrice)}</td><td><strong className={part.lowStock ? 'stock-low' : ''}>{part.stockQuantity}</strong></td><td>{part.reorderLevel}</td><td>{part.lowStock ? <span className="stock-alert"><i />Reorder soon</span> : <span className="stock-ok"><Check size={13} />Healthy</span>}</td>{canManage && <td className="action-cell"><button className="button button-quiet" onClick={() => onEdit(part)}><Pencil size={14} /> Edit</button></td>}</tr>)}</tbody></table></div>
+        : parts.length ? <div className="empty-table"><div><strong>No matching parts</strong><span>Try a different name or SKU.</span></div></div>
+          : <div className="empty-table"><div className="empty-icon"><Package size={20} /></div><div><strong>Your catalog is ready to build</strong><span>Add spare parts to track quantities, prices, and low-stock alerts.</span></div>{canManage && <button className="button button-outline" onClick={onAdd}><Plus size={15} /> Add first part</button>}</div>}
+    </div>
+  </section>
+}
+
+function VehicleMini({ vehicle }: { vehicle: Vehicle }) {
+  return <div className="compact-vehicle-row"><div className="vehicle-mini-icon"><CarFront size={16} /></div><div><strong>{vehicle.make} {vehicle.model}</strong><span>{vehicle.licensePlate}</span></div><span className="mini-vehicle-year">{vehicle.year}</span></div>
+}
+
+function QuickAction({ icon: Icon, title, caption, onClick, tone }: { icon: typeof Plus; title: string; caption: string; onClick: () => void; tone: string }) {
+  return <button className="quick-action" onClick={onClick}><span className={`quick-action-icon quick-${tone}`}><Icon size={17} /></span><span className="quick-action-copy"><strong>{title}</strong><span>{caption}</span></span><ArrowRight className="quick-arrow" size={16} /></button>
+}
+
+function JobActionModal({ kind, job, onClose, onSaved }: {
+  kind: 'assign' | 'diagnostic'
+  job: Job
+  onClose: () => void
+  onSaved: (message: string) => Promise<void>
+}) {
+  const [mechanics, setMechanics] = useState<MechanicOption[]>([])
+  const [mechanicId, setMechanicId] = useState(job.assignedMechanicId ?? '')
+  const [note, setNote] = useState(job.diagnosticNote ?? '')
+  const [loadingMechanics, setLoadingMechanics] = useState(kind === 'assign')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (kind !== 'assign') return
+    let active = true
+    void api<MechanicOption[]>('/users/mechanics')
+      .then((result) => { if (active) setMechanics(result) })
+      .catch((reason: unknown) => {
+        if (active) setError((reason as ApiError).message || 'Could not load mechanics.')
+      })
+      .finally(() => { if (active) setLoadingMechanics(false) })
+    return () => { active = false }
+  }, [kind])
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      if (kind === 'assign') {
+        await api(`/jobs/${job.id}/assign`, {
+          method: 'PATCH',
+          body: JSON.stringify({ mechanicId }),
+        })
+        await onSaved('Mechanic assigned to job.')
+      } else {
+        await api(`/jobs/${job.id}/diagnostics`, {
+          method: 'PUT',
+          body: JSON.stringify({ note }),
+        })
+        await onSaved('Diagnostic note saved.')
+      }
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Could not save this job update.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const title = kind === 'assign' ? 'Assign mechanic' : 'Edit diagnostic note'
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="job-action-title">
+      <div className="modal-heading"><div><div className="eyebrow"><span className="eyebrow-line" />JOB CARD</div><h2 id="job-action-title">{title}</h2></div>
+        <button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button></div>
+      <form className="modal-form" onSubmit={submit}>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        {kind === 'assign'
+          ? loadingMechanics ? <div className="loading-state">Loading mechanics…</div>
+            : <label className="field-label">Mechanic
+              <select required value={mechanicId} onChange={(event) => setMechanicId(event.target.value)}>
+                <option value="">Select a mechanic</option>
+                {job.assignedMechanicId && !mechanics.some((mechanic) => mechanic.id === job.assignedMechanicId)
+                  && <option value={job.assignedMechanicId} disabled>{job.assignedMechanicName || 'Current mechanic'} (unavailable)</option>}
+                {mechanics.map((mechanic) => <option key={mechanic.id} value={mechanic.id}>{mechanic.fullName}</option>)}
+              </select>
+            </label>
+          : <label className="field-label">Diagnostic note
+            <textarea rows={5} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
+            <small>{note.length}/2000 characters · Leave empty to clear the note.</small>
+          </label>}
+        <div className="modal-actions">
+          <button type="button" className="button button-quiet" onClick={onClose}>Cancel</button>
+          <button className="button button-dark" disabled={busy || loadingMechanics || (kind === 'assign' && !mechanics.length)}>
+            {busy ? 'Saving…' : kind === 'assign' ? 'Assign mechanic' : 'Save note'}<ArrowRight size={15} />
+          </button>
+        </div>
+      </form>
+    </section>
+  </div>
+}
+
+function PartEditModal({ part, onClose, onSaved }: {
+  part: Part
+  onClose: () => void
+  onSaved: (message: string) => Promise<void>
+}) {
+  const [values, setValues] = useState({
+    name: part.name,
+    sku: part.sku,
+    unitPrice: String(part.unitPrice),
+    stockQuantity: String(part.stockQuantity),
+  })
+  const [imageUrl, setImageUrl] = useState<string | null>(part.imageUrl)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [imageError, setImageError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function selectImage(file: File) {
+    setUploadingImage(true)
+    setImageError('')
+    try {
+      setImageUrl(await uploadImage(file))
+    } catch (reason) {
+      setImageError(reason instanceof Error ? reason.message : 'Could not upload this image.')
+    } finally {
+      setUploadingImage(false)
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/parts/${part.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...values,
+          unitPrice: Number(values.unitPrice),
+          stockQuantity: Number(values.stockQuantity),
+          category: part.category,
+          reorderLevel: part.reorderLevel,
+          imageUrl,
+        }),
+      })
+      await onSaved('Spare part updated.')
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Could not update this spare part.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="part-edit-title">
+      <div className="modal-heading"><div><div className="eyebrow"><span className="eyebrow-line" />PARTS & SUPPLIES</div><h2 id="part-edit-title">Edit spare part</h2></div>
+        <button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button></div>
+      <form className="modal-form" onSubmit={submit}>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <label className="field-label">Part name<input required maxLength={120} value={values.name} onChange={(event) => setValues({ ...values, name: event.target.value })} /></label>
+        <label className="field-label">SKU / code<input required maxLength={40} value={values.sku} onChange={(event) => setValues({ ...values, sku: event.target.value })} /></label>
+        <label className="field-label">Unit price (LKR)<input required type="number" min="0" step="0.01" value={values.unitPrice} onChange={(event) => setValues({ ...values, unitPrice: event.target.value })} /></label>
+        <label className="field-label">Stock quantity<input required type="number" min="0" step="1" value={values.stockQuantity} onChange={(event) => setValues({ ...values, stockQuantity: event.target.value })} /></label>
+        <ImagePicker imageUrl={imageUrl} uploading={uploadingImage} error={imageError} onSelect={selectImage} onRemove={() => setImageUrl(null)} />
+        <div className="modal-actions">
+          <button type="button" className="button button-quiet" onClick={onClose}>Cancel</button>
+          <button className="button button-dark" disabled={busy || uploadingImage}>{busy ? 'Saving…' : 'Save changes'}<ArrowRight size={15} /></button>
+        </div>
+      </form>
+    </section>
+  </div>
+}
+
+const auditActions = [
+  'APPOINTMENT_REQUESTED',
+  'CUSTOMER_ACCOUNT_CREATED',
+  'JOB_ASSIGNED',
+  'JOB_DIAGNOSTIC_NOTE_UPDATED',
+  'JOB_STATUS_CHANGED',
+  'MECHANIC_CREATED',
+  'SPARE_PART_CREATED',
+  'SPARE_PART_DEDUCTED',
+  'SPARE_PART_UPDATED',
+  'STAFF_ACCOUNT_CREATED',
+  'USER_REGISTERED',
+  'VEHICLE_CREATED',
+]
+
+function AuditLogs() {
+  const [logs, setLogs] = useState<AuditLog[]>([])
+  const [page, setPage] = useState(0)
+  const [totalPages, setTotalPages] = useState(0)
+  const [filters, setFilters] = useState({ action: '', actorId: '', from: '', to: '' })
+  const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
+  const [error, setError] = useState('')
+  const filterQuery = useMemo(() => {
+    const params = new URLSearchParams()
+    if (filters.action) params.set('action', filters.action)
+    if (filters.actorId.trim()) params.set('actorId', filters.actorId.trim())
+    if (filters.from) params.set('from', filters.from)
+    if (filters.to) params.set('to', filters.to)
+    return params.toString()
+  }, [filters])
+
+  useEffect(() => {
+    let active = true
+    const query = new URLSearchParams(filterQuery)
+    query.set('page', String(page))
+    query.set('size', '20')
+    query.set('sort', 'createdAt,desc')
+    void api<AuditPage>(`/audit-logs?${query.toString()}`)
+      .then((result) => {
+        if (!active) return
+        setLogs(result.content)
+        setTotalPages(result.totalPages)
+      })
+      .catch((reason: unknown) => {
+        if (active) setError((reason as ApiError).message || 'Could not load audit logs.')
+      })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [filterQuery, page])
+
+  function updateFilter(key: keyof typeof filters, value: string) {
+    setFilters((current) => ({ ...current, [key]: value }))
+    setPage(0)
+    setLoading(true)
+    setError('')
+  }
+
+  function changePage(nextPage: number) {
+    setPage(nextPage)
+    setLoading(true)
+    setError('')
+  }
+
+  async function exportCsv() {
+    setExporting(true)
+    setError('')
+    try {
+      const allLogs: AuditLog[] = []
+      let exportPage = 0
+      let totalPages = 1
+      do {
+        const query = new URLSearchParams(filterQuery)
+        query.set('page', String(exportPage))
+        query.set('size', '5000')
+        query.set('sort', 'createdAt,desc')
+        const result = await api<AuditPage>(`/audit-logs?${query.toString()}`)
+        allLogs.push(...result.content)
+        totalPages = result.totalPages
+        exportPage += 1
+      } while (exportPage < totalPages)
+
+      const rows = [
+        ['Timestamp', 'Actor', 'Action', 'Entity', 'EntityId', 'Details'],
+        ...allLogs.map((log) => [
+          log.timestamp,
+          log.actorId,
+          log.action,
+          log.targetCollection,
+          log.targetId,
+          [log.beforeSummary, log.afterSummary].filter(Boolean).join(' | '),
+        ]),
+      ]
+      const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Could not export audit logs.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return <section>
+    <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />ADMINISTRATION</div><h1>Audit logs<span className="heading-period">.</span></h1><p>Review recorded changes across the garage workspace.</p></div>
+      <button className="button button-dark" onClick={() => void exportCsv()} disabled={exporting}><Download size={16} />{exporting ? 'Exporting…' : 'Export CSV'}</button>
+    </div>
+    <div className="panel full-job-panel">
+      <div className="audit-filters">
+        <label className="field-label">Action<select value={filters.action} onChange={(event) => updateFilter('action', event.target.value)}>
+          <option value="">All actions</option>{auditActions.map((action) => <option value={action} key={action}>{action.replaceAll('_', ' ')}</option>)}
+        </select></label>
+        <label className="field-label">Actor ID<input value={filters.actorId} onChange={(event) => updateFilter('actorId', event.target.value)} placeholder="Exact actor ID" /></label>
+        <label className="field-label">From<input type="date" value={filters.from} onChange={(event) => updateFilter('from', event.target.value)} /></label>
+        <label className="field-label">To<input type="date" value={filters.to} onChange={(event) => updateFilter('to', event.target.value)} /></label>
+      </div>
+      {error && <div className="alert alert-error" role="alert"><ShieldCheck size={17} /><span>{error}</span></div>}
+      {loading ? <div className="loading-state">Loading audit logs…</div> : logs.length ? <div className="table-scroll">
+        <table className="data-table audit-table"><thead><tr><th>TIMESTAMP</th><th>ACTOR</th><th>ACTION</th><th>ENTITY</th><th>ENTITY ID</th><th>DETAILS</th></tr></thead>
+          <tbody>{logs.map((log) => {
+            const details = [log.beforeSummary, log.afterSummary].filter(Boolean).join(' | ')
+            return <tr key={log.id}>
+              <td>{auditTimestamp.format(new Date(log.timestamp))}</td><td>{log.actorId}</td><td>{log.action}</td>
+              <td>{log.targetCollection}</td><td>{log.targetId}</td>
+              <td><details><summary>{details.length > 50 ? `${details.slice(0, 50)}…` : details || '—'}</summary>
+                {details.length > 50 && <span>{details}</span>}</details></td>
+            </tr>
+          })}</tbody>
+        </table>
+      </div> : <div className="empty-table"><div className="empty-icon"><FileText size={20} /></div><div><strong>No audit events found</strong><span>Try changing or clearing the filters.</span></div></div>}
+      <div className="audit-pagination">
+        <button className="button button-quiet" onClick={() => changePage(Math.max(0, page - 1))} disabled={loading || page === 0}><ChevronLeft size={15} /> Previous</button>
+        <span>Page {totalPages ? page + 1 : 0} of {totalPages}</span>
+        <button className="button button-quiet" onClick={() => changePage(Math.min(totalPages - 1, page + 1))} disabled={loading || page >= totalPages - 1}><span>Next</span><ChevronRight size={15} /></button>
+      </div>
+    </div>
+  </section>
+}
+
+function csvCell(value: string | null | undefined) {
+  return `"${(value ?? '').replaceAll('"', '""')}"`
+}
+
+function DataModal({ kind, vehicles, jobs, parts, selectedCustomerId, onClose, onError, onSaved }: {
+  kind: 'vehicle' | 'appointment' | 'part' | 'partUsage' | 'customerVehicle'
+  vehicles: Vehicle[]
+  jobs: Job[]
+  parts: Part[]
+  selectedCustomerId: string | null
+  onClose: () => void
+  onError: (reason: unknown) => void
+  onSaved: (message: string) => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [imageUrl, setImageUrl] = useState<string | null>(null)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [imageError, setImageError] = useState('')
+  const activeJobs = jobs.filter((job) => !['COMPLETED', 'DELIVERED'].includes(job.status))
+  const selectedPart = parts.find((part) => part.id === values.partId)
+  const title = kind === 'vehicle' ? 'Register a vehicle'
+    : kind === 'appointment' ? 'Request a service'
+      : kind === 'partUsage' ? 'Use a spare part'
+        : kind === 'customerVehicle' ? 'Add customer vehicle'
+        : 'Add spare part'
+
+  async function selectPartImage(file: File) {
+    setUploadingImage(true)
+    setImageError('')
+    try {
+      setImageUrl(await uploadImage(file))
+    } catch (reason) {
+      setImageError(reason instanceof Error ? reason.message : 'Could not upload this image.')
+    } finally {
+      setUploadingImage(false)
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      if (kind === 'vehicle' || kind === 'customerVehicle') {
+        if (kind === 'customerVehicle' && !selectedCustomerId) {
+          throw new Error('Select a customer before registering a vehicle.')
+        }
+        const path = kind === 'vehicle' ? '/vehicles' : `/vehicles/customer/${selectedCustomerId}`
+        await api(path, { method: 'POST', body: JSON.stringify({ ...values, year: Number(values.year), mileage: Number(values.mileage || 0) }) })
+        await onSaved(kind === 'vehicle' ? 'Vehicle registered successfully.' : 'Vehicle added to customer account.')
+      } else if (kind === 'appointment') {
+        await api('/jobs', { method: 'POST', body: JSON.stringify({ ...values, appointmentAt: new Date(values.appointmentAt).toISOString() }) })
+        await onSaved('Your service request is on its way.')
+      } else if (kind === 'part') {
+        await api('/parts', { method: 'POST', body: JSON.stringify({ ...values, unitPrice: Number(values.unitPrice), stockQuantity: Number(values.stockQuantity), reorderLevel: Number(values.reorderLevel), imageUrl }) })
+        await onSaved('Spare part added to inventory.')
+      } else {
+        await api(`/jobs/${values.jobId}/parts`, {
+          method: 'POST',
+          body: JSON.stringify({ partId: values.partId, quantity: Number(values.quantity) }),
+        })
+        await onSaved('Part issued to the job card and inventory updated.')
+      }
+    } catch (reason) {
+      onError(reason)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div className="modal-heading"><div><div className="eyebrow"><span className="eyebrow-line" />GARAGE WORKSPACE</div><h2 id="modal-title">{title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button></div>
+    <form className="modal-form" onSubmit={submit}>
+      {(kind === 'vehicle' || kind === 'customerVehicle') && <>
+        <div className="form-row"><Field label="Make" placeholder="Toyota" required onChange={(value) => setValues({ ...values, make: value })} /><Field label="Model" placeholder="Corolla" required onChange={(value) => setValues({ ...values, model: value })} /></div>
+        <div className="form-row"><Field label="License plate" placeholder="ABC 1234" required onChange={(value) => setValues({ ...values, licensePlate: value })} /><Field label="Year" type="number" placeholder="2022" required min="1950" max="2100" onChange={(value) => setValues({ ...values, year: value })} /></div>
+        <div className="form-row"><Field label="Current mileage (km)" type="number" placeholder="24000" min="0" onChange={(value) => setValues({ ...values, mileage: value })} /><Field label="VIN" placeholder="Vehicle identification number" onChange={(value) => setValues({ ...values, vin: value })} /></div>
+      </>}
+      {kind === 'appointment' && <>
+        <label className="field-label">Vehicle<select required value={values.vehicleId ?? ''} onChange={(event) => setValues({ ...values, vehicleId: event.target.value })}><option value="">Select a vehicle</option>{vehicles.map((vehicle) => <option value={vehicle.id} key={vehicle.id}>{vehicle.make} {vehicle.model} · {vehicle.licensePlate}</option>)}</select></label>
+        <label className="field-label">What does your vehicle need?<textarea required maxLength={500} rows={3} placeholder="Describe the service or concern…" value={values.requestedService ?? ''} onChange={(event) => setValues({ ...values, requestedService: event.target.value })} /></label>
+        <Field label="Preferred appointment" type="datetime-local" required min={earliestAppointment} onChange={(value) => setValues({ ...values, appointmentAt: value })} />
+        {!vehicles.length && <div className="modal-hint">Register a vehicle first to request a service appointment.</div>}
+      </>}
+      {kind === 'part' && <>
+        <div className="form-row"><Field label="SKU" placeholder="OIL-5W30-01" required onChange={(value) => setValues({ ...values, sku: value })} /><Field label="Part name" placeholder="Engine oil 5W-30" required onChange={(value) => setValues({ ...values, name: value })} /></div>
+        <div className="form-row"><Field label="Category" placeholder="Lubricants" required onChange={(value) => setValues({ ...values, category: value })} /><Field label="Unit price (LKR)" type="number" placeholder="4500" min="0" step="0.01" required onChange={(value) => setValues({ ...values, unitPrice: value })} /></div>
+        <div className="form-row"><Field label="Opening stock" type="number" placeholder="24" min="0" required onChange={(value) => setValues({ ...values, stockQuantity: value })} /><Field label="Reorder level" type="number" placeholder="5" min="0" required onChange={(value) => setValues({ ...values, reorderLevel: value })} /></div>
+        <ImagePicker imageUrl={imageUrl} uploading={uploadingImage} error={imageError} onSelect={selectPartImage} onRemove={() => setImageUrl(null)} />
+      </>}
+      {kind === 'partUsage' && <>
+        <label className="field-label">Active job card<select required value={values.jobId ?? ''} onChange={(event) => setValues({ ...values, jobId: event.target.value })}><option value="">Select a job card</option>{activeJobs.map((job) => <option value={job.id} key={job.id}>{job.vehicleLabel} · {job.requestedService}</option>)}</select></label>
+        <label className="field-label">Spare part<select required value={values.partId ?? ''} onChange={(event) => setValues({ ...values, partId: event.target.value })}><option value="">Select a part</option>{parts.map((part) => <option value={part.id} key={part.id} disabled={part.stockQuantity === 0}>{part.name} · {part.stockQuantity} available</option>)}</select></label>
+        <Field label="Quantity" type="number" placeholder="1" min="1" max={selectedPart?.stockQuantity?.toString()} required onChange={(value) => setValues({ ...values, quantity: value })} />
+        {(!activeJobs.length || !parts.length) && <div className="modal-hint">An active job card and catalog parts are required before issuing stock.</div>}
+      </>}
+      {(kind === 'appointment' && !vehicles.length) || (kind === 'partUsage' && (!activeJobs.length || !parts.length))
+        ? <button className="button button-dark modal-submit" type="button" onClick={onClose}>Close</button>
+        : <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-dark" disabled={busy || (kind === 'part' && uploadingImage)}>{busy ? 'Saving…' : kind === 'appointment' ? 'Send service request' : kind === 'vehicle' || kind === 'customerVehicle' ? 'Save vehicle' : kind === 'part' ? 'Add to inventory' : 'Issue part to job'}<ArrowRight size={15} /></button></div>}
+    </form>
+  </section></div>
+}
+
+function Field({ label, type = 'text', placeholder, required, min, max, step, onChange }: { label: string; type?: string; placeholder?: string; required?: boolean; min?: string; max?: string; step?: string; onChange: (value: string) => void }) {
+  return <label className="field-label">{label}<input type={type} placeholder={placeholder} required={required} min={min} max={max} step={step} onChange={(event) => onChange(event.target.value)} /></label>
+}
+
+function greeting() {
+  const hour = new Date().getHours()
+  if (hour < 12) return 'Good morning'
+  if (hour < 17) return 'Good afternoon'
+  return 'Good evening'
+}
+
+export default App
