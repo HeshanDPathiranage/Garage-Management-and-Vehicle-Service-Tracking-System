@@ -23,6 +23,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MoreHorizontal,
   Package,
   Pencil,
   Phone,
@@ -89,6 +90,13 @@ type Part = {
   reorderLevel: number
   lowStock: boolean
   imageUrl: string | null
+}
+type Invoice = {
+  id: string
+  jobId: string
+  amount: number
+  invoiceDate: string
+  status: 'PAID' | 'UNPAID'
 }
 type Summary = {
   activeJobs: number
@@ -221,6 +229,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [modal, setModal] = useState<'vehicle' | 'appointment' | 'part' | 'partUsage' | 'customerVehicle' | null>(null)
   const [jobAction, setJobAction] = useState<{ kind: 'assign' | 'diagnostic'; job: Job } | null>(null)
+  const [invoiceJob, setInvoiceJob] = useState<Job | null>(null)
   const [editingPart, setEditingPart] = useState<Part | null>(null)
   const [photoBusyJobId, setPhotoBusyJobId] = useState<string | null>(null)
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
@@ -360,9 +369,14 @@ function App() {
     localStorage.removeItem('garage_user')
     setAuthTokens(null, null)
     setUser(null)
+    setPage('Overview')
     setJobs([])
     setVehicles([])
     setParts([])
+    setModal(null)
+    setJobAction(null)
+    setInvoiceJob(null)
+    setEditingPart(null)
   }
 
   const handleError = useCallback((reason: unknown) => {
@@ -430,17 +444,48 @@ function App() {
           localStorage.setItem('garage_user', JSON.stringify(authenticatedUser))
           setAuthNotice('')
           setLoading(true)
+          setPage('Overview')
           setUser(authenticatedUser)
         }}
       />
     )
   }
 
+  if (user.role === 'CUSTOMER') {
+    return <>
+      <CustomerDashboard
+        user={user}
+        vehicles={vehicles}
+        jobs={jobs}
+        loading={loading}
+        error={error}
+        notice={notice}
+        onClearError={() => setError('')}
+        onClearNotice={() => setNotice('')}
+        onAddVehicle={() => setModal('vehicle')}
+        onRequestService={() => setModal('appointment')}
+        onSignOut={signOut}
+      />
+      {(modal === 'vehicle' || modal === 'appointment') && (
+        <DataModal
+          kind={modal}
+          vehicles={vehicles}
+          jobs={jobs}
+          parts={parts}
+          selectedCustomerId={null}
+          onClose={() => setModal(null)}
+          onError={handleError}
+          onSaved={async (message) => { setModal(null); setNotice(message); await refresh() }}
+        />
+      )}
+    </>
+  }
+
   const pages: { name: Page; icon: typeof LayoutDashboard; count?: number }[] = [
     { name: 'Overview', icon: LayoutDashboard },
     { name: 'Job cards', icon: ClipboardList, count: activeJobs.length },
     { name: 'Vehicles', icon: CarFront },
-    ...(user.role !== 'CUSTOMER' ? [{ name: 'Inventory' as Page, icon: Package }] : []),
+    { name: 'Inventory', icon: Package },
     ...(user.role === 'ADMIN' || user.role === 'RECEPTIONIST'
       ? [{ name: 'Customers' as Page, icon: UsersRound }]
       : []),
@@ -472,14 +517,10 @@ function App() {
           ))}
         </nav>
 
-        {user.role !== 'CUSTOMER' && (
-          <>
-            <div className="workspace-label nav-section-label">MANAGE</div>
-            <nav className="primary-nav" aria-label="Management">
-              <button className="nav-item" onClick={() => { setPage('Overview'); setSidebarOpen(false) }}><Activity size={18} strokeWidth={1.8} /><span>Reports & analytics</span></button>
-            </nav>
-          </>
-        )}
+        <div className="workspace-label nav-section-label">MANAGE</div>
+        <nav className="primary-nav" aria-label="Management">
+          <button className="nav-item" onClick={() => { setPage('Overview'); setSidebarOpen(false) }}><Activity size={18} strokeWidth={1.8} /><span>Reports & analytics</span></button>
+        </nav>
 
         <div className="sidebar-bottom">
           <div className="help-card">
@@ -550,15 +591,16 @@ function App() {
           {page === 'Job cards' && <JobCards jobs={jobs} user={user} onStatus={handleStatus} loading={loading}
             onAssign={(job) => setJobAction({ kind: 'assign', job })}
             onEditDiagnostic={(job) => setJobAction({ kind: 'diagnostic', job })}
+            onCreateInvoice={setInvoiceJob}
             onUploadPhotos={handleUploadDamagePhotos} onRemovePhoto={handleRemoveDamagePhoto}
             photoBusyJobId={photoBusyJobId} />}
           {page === 'Vehicles' && <Vehicles vehicles={vehicles} user={user} onAdd={() => setModal('vehicle')} onBook={() => setModal('appointment')} />}
           {page === 'Inventory' && <Inventory parts={parts} canManage={user.role === 'ADMIN'}
             onAdd={() => setModal('part')} onEdit={setEditingPart} />}
-          {page === 'Customers' && <Customers vehicles={vehicles} onError={handleError} onNotice={setNotice}
+          {page === 'Customers' && (user.role === 'ADMIN' || user.role === 'RECEPTIONIST') && <Customers vehicles={vehicles} onError={handleError} onNotice={setNotice}
             onAddVehicle={(customerId) => { setSelectedCustomerId(customerId); setModal('customerVehicle') }}
             onBookAppointment={() => setModal('appointment')} />}
-          {page === 'Team' && <TeamManagement onError={handleError} onNotice={setNotice} />}
+          {page === 'Team' && user.role === 'ADMIN' && <TeamManagement onError={handleError} onNotice={setNotice} />}
           {page === 'Audit Logs' && user.role === 'ADMIN' && <AuditLogs />}
         </div>
       </main>
@@ -590,6 +632,13 @@ function App() {
           part={editingPart}
           onClose={() => setEditingPart(null)}
           onSaved={async (message) => { setEditingPart(null); setNotice(message); await refresh() }}
+        />
+      )}
+      {invoiceJob && (
+        <InvoiceCreateModal
+          job={invoiceJob}
+          onClose={() => setInvoiceJob(null)}
+          onSaved={async (message) => { setInvoiceJob(null); setNotice(message); await refresh() }}
         />
       )}
     </div>
@@ -655,6 +704,105 @@ function AuthScreen({ onAuthenticated, notice }: { onAuthenticated: (user: User,
       <footer className="auth-footer"><span>© {currentYear} Theekshana Motors</span><span>Crafted for better workshop days <span className="footer-dot">·</span> Sri Lanka</span></footer>
     </div>
   )
+}
+
+function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onClearError, onClearNotice,
+  onAddVehicle, onRequestService, onSignOut }: {
+  user: User
+  vehicles: Vehicle[]
+  jobs: Job[]
+  loading: boolean
+  error: string
+  notice: string
+  onClearError: () => void
+  onClearNotice: () => void
+  onAddVehicle: () => void
+  onRequestService: () => void
+  onSignOut: () => void
+}) {
+  const [tab, setTab] = useState<'vehicles' | 'history' | 'invoices'>('vehicles')
+  const [invoices, setInvoices] = useState<Invoice[]>([])
+  const [invoicesLoading, setInvoicesLoading] = useState(false)
+  const [invoiceError, setInvoiceError] = useState('')
+
+  const loadInvoices = useCallback(async () => {
+    setInvoicesLoading(true)
+    setInvoiceError('')
+    try {
+      setInvoices(await api<Invoice[]>('/invoices'))
+    } catch (reason) {
+      setInvoiceError((reason as ApiError).message || 'Could not load your invoices.')
+    } finally {
+      setInvoicesLoading(false)
+    }
+  }, [])
+
+  return <div className="customer-portal">
+    <header className="customer-portal-header">
+      <div className="customer-portal-brand">
+        <span className="brand-mark"><Wrench size={19} /></span>
+        <span><strong>THEEKSHANA</strong><small>MOTORS · CUSTOMER PORTAL</small></span>
+      </div>
+      <div className="customer-portal-account">
+        <div className="avatar avatar-small">{initials(user.fullName)}</div>
+        <span>{user.fullName}</span>
+        <button className="button button-outline" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
+      </div>
+    </header>
+
+    <main className="customer-portal-main">
+      {error && <div className="alert alert-error"><ShieldCheck size={17} /><span>{error}</span><button onClick={onClearError} aria-label="Dismiss error"><X size={16} /></button></div>}
+      {notice && <div className="alert alert-success"><Check size={17} /><span>{notice}</span><button onClick={onClearNotice} aria-label="Dismiss notice"><X size={16} /></button></div>}
+      <section className="customer-portal-heading">
+        <div><div className="eyebrow"><span className="eyebrow-line" />YOUR GARAGE</div><h1>Welcome, {user.fullName.split(' ')[0]}<span className="heading-period">.</span></h1><p>Keep track of your vehicles, services, and invoices in one place.</p></div>
+        <button className="button button-dark" onClick={onRequestService}><Plus size={16} /> Request a service</button>
+      </section>
+
+      <nav className="customer-portal-tabs" role="tablist" aria-label="Customer dashboard">
+        <button type="button" role="tab" aria-selected={tab === 'vehicles'} className={tab === 'vehicles' ? 'customer-tab customer-tab-active' : 'customer-tab'} onClick={() => setTab('vehicles')}><CarFront size={16} /> My Vehicles <span>{vehicles.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'customer-tab customer-tab-active' : 'customer-tab'} onClick={() => setTab('history')}><ClipboardList size={16} /> Service History <span>{jobs.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === 'invoices'} className={tab === 'invoices' ? 'customer-tab customer-tab-active' : 'customer-tab'} onClick={() => { setTab('invoices'); void loadInvoices() }}><FileText size={16} /> Invoices <span>{invoices.length}</span></button>
+      </nav>
+
+      {tab === 'vehicles' && <section className="customer-portal-section" role="tabpanel">
+        <div className="customer-section-heading"><div><h2>My Vehicles</h2><p>Your registered vehicles and current mileage.</p></div><button className="button button-outline" onClick={onAddVehicle}><Plus size={15} /> Add vehicle</button></div>
+        {loading ? <div className="loading-state">Loading your vehicles…</div>
+          : vehicles.length ? <div className="customer-vehicle-grid">{vehicles.map((vehicle, index) => <article className="customer-vehicle-card" key={vehicle.id}>
+            <div className="customer-vehicle-card-top"><span className={`vehicle-large-icon vehicle-icon-${index % 4}`}><CarFront size={22} /></span><span className="vehicle-year">{vehicle.year}</span></div>
+            <h3>{vehicle.make} {vehicle.model}</h3><span className="license-plate">{vehicle.licensePlate}</span>
+            <div className="customer-vehicle-footer"><span><Gauge size={14} />{vehicle.mileage.toLocaleString()} km</span><button className="text-button" onClick={onRequestService}>Book service <ArrowRight size={14} /></button></div>
+          </article>)}</div>
+            : <div className="panel page-empty"><div className="empty-icon"><CarFront size={21} /></div><h3>No vehicles registered</h3><p>Add a vehicle to start your service history and request maintenance.</p><button className="button button-dark" onClick={onAddVehicle}><Plus size={16} /> Register a vehicle</button></div>}
+      </section>}
+
+      {tab === 'history' && <section className="customer-portal-section" role="tabpanel">
+        <div className="customer-section-heading"><div><h2>Service History</h2><p>Past and current work for your vehicles.</p></div></div>
+        {loading ? <div className="loading-state">Loading service history…</div>
+          : jobs.length ? <div className="customer-job-list">{jobs.map((job) => <article className="customer-job-card" key={job.id}>
+            <div className="customer-job-card-heading"><div><span className="customer-job-vehicle">{job.vehicleLabel}</span><span className="customer-job-id">Job #{job.id.slice(-6).toUpperCase()}</span></div><StatusBadge status={job.status} /></div>
+            <p className="customer-job-service">{job.requestedService}</p>
+            <div className="customer-job-meta"><span><CalendarDays size={14} />{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Appointment not scheduled'}</span><span>Mechanic: {job.assignedMechanicName || 'Not yet assigned'}</span></div>
+            {job.diagnosticNote && <div className="customer-job-note"><strong>Diagnostic note</strong><span>{job.diagnosticNote}</span></div>}
+            {job.damagePhotos?.length > 0 && <div className="customer-job-photo-list" aria-label="Damage photos">{job.damagePhotos.map((url) => <ImagePreview key={url} url={url} alt="Vehicle damage" className="customer-job-photo" />)}</div>}
+          </article>)}</div>
+            : <div className="panel page-empty"><div className="empty-icon"><ClipboardList size={21} /></div><h3>No service history yet</h3><p>Service requests for your vehicles will appear here.</p><button className="button button-dark" onClick={onRequestService}><Plus size={16} /> Request a service</button></div>}
+      </section>}
+
+      {tab === 'invoices' && <section className="customer-portal-section" role="tabpanel">
+        <div className="customer-section-heading"><div><h2>Invoices</h2><p>Invoices issued for your service jobs.</p></div><button className="button button-outline" onClick={() => void loadInvoices()} disabled={invoicesLoading}><Activity size={15} /> Refresh</button></div>
+        {invoiceError && <div className="form-error" role="alert">{invoiceError}</div>}
+        {invoicesLoading ? <div className="loading-state">Loading invoices…</div>
+          : invoices.length ? <div className="panel customer-invoice-panel"><div className="table-scroll"><table className="data-table customer-invoice-table">
+            <thead><tr><th>INVOICE</th><th>SERVICE JOB</th><th>VEHICLE</th><th>AMOUNT</th><th>DATE</th><th>STATUS</th></tr></thead>
+            <tbody>{invoices.map((invoice) => {
+              const job = jobs.find((item) => item.id === invoice.jobId)
+              return <tr key={invoice.id}><td>#{invoice.id.slice(-6).toUpperCase()}</td><td>#{invoice.jobId.slice(-6).toUpperCase()}</td><td>{job?.vehicleLabel ?? 'Vehicle details unavailable'}</td><td>{currency.format(invoice.amount)}</td><td>{dateTime.format(new Date(invoice.invoiceDate))}</td><td><span className={`invoice-status invoice-status-${invoice.status.toLowerCase()}`}>{invoice.status === 'PAID' ? 'Paid' : 'Unpaid'}</span></td></tr>
+            })}</tbody>
+          </table></div></div>
+            : !invoiceError && <div className="panel page-empty"><div className="empty-icon"><FileText size={21} /></div><h3>No invoices yet</h3><p>Invoices issued for your service jobs will appear here.</p></div>}
+      </section>}
+    </main>
+  </div>
 }
 
 function Overview(props: {
@@ -757,13 +905,14 @@ function Overview(props: {
   )
 }
 
-function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, onUploadPhotos, onRemovePhoto, photoBusyJobId }: {
+function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, onCreateInvoice, onUploadPhotos, onRemovePhoto, photoBusyJobId }: {
   jobs: Job[]
   user: User
   onStatus: (job: Job, status: JobStatus) => void
   loading: boolean
   onAssign: (job: Job) => void
   onEditDiagnostic: (job: Job) => void
+  onCreateInvoice: (job: Job) => void
   onUploadPhotos: (job: Job, files: File[]) => void
   onRemovePhoto: (job: Job, photoUrl: string) => void
   photoBusyJobId: string | null
@@ -778,18 +927,19 @@ function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, o
         })
       }} /></div></div></div>
       {loading ? <div className="loading-state">Loading job cards…</div> : jobs.length ? <JobTable jobs={jobs} user={user} onStatus={onStatus}
-        onAssign={onAssign} onEditDiagnostic={onEditDiagnostic} onUploadPhotos={onUploadPhotos}
+        onAssign={onAssign} onEditDiagnostic={onEditDiagnostic} onCreateInvoice={onCreateInvoice} onUploadPhotos={onUploadPhotos}
         onRemovePhoto={onRemovePhoto} photoBusyJobId={photoBusyJobId} expanded /> : <div className="empty-table"><div className="empty-icon"><ClipboardList size={20} /></div><div><strong>No job cards to show</strong><span>Service appointments will appear here when requested.</span></div></div>}
     </div>
   </section>
 }
 
-function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onUploadPhotos, onRemovePhoto, photoBusyJobId, expanded = false }: {
+function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateInvoice, onUploadPhotos, onRemovePhoto, photoBusyJobId, expanded = false }: {
   jobs: Job[]
   user: User
   onStatus: (job: Job, status: JobStatus) => void
   onAssign?: (job: Job) => void
   onEditDiagnostic?: (job: Job) => void
+  onCreateInvoice?: (job: Job) => void
   onUploadPhotos?: (job: Job, files: File[]) => void
   onRemovePhoto?: (job: Job, photoUrl: string) => void
   photoBusyJobId?: string | null
@@ -798,23 +948,24 @@ function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onUploadPh
   const canAssign = expanded && (user.role === 'ADMIN' || user.role === 'RECEPTIONIST')
   const canEditDiagnostic = expanded && (user.role === 'ADMIN' || user.role === 'MECHANIC')
   const canManagePhotos = expanded && user.role !== 'CUSTOMER'
-  return <div className={`table-scroll ${expanded ? 'table-scroll-expanded' : ''}`}><table className="data-table">
-    <thead><tr><th>VEHICLE / CUSTOMER</th><th>SERVICE REQUEST</th><th>APPOINTMENT</th><th>STATUS</th><th>MECHANIC</th>
-      {expanded && <th>DIAGNOSTIC NOTE</th>}
-      {expanded && <th>DAMAGE PHOTOS</th>}
-      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <th className="action-heading">UPDATE</th>}
-      {(canAssign || canEditDiagnostic || canManagePhotos) && <th className="action-heading">ACTIONS</th>}</tr></thead>
+  const canCreateInvoice = expanded && (user.role === 'ADMIN' || user.role === 'RECEPTIONIST')
+  return <div className={`table-scroll ${expanded ? 'table-scroll-expanded' : ''}`}><table className={`data-table ${expanded ? 'job-card-table' : ''}`}>
+    <thead><tr><th className="job-vehicle-column">VEHICLE / CUSTOMER</th><th className="job-service-column">SERVICE REQUEST</th><th className="job-appointment-column">APPOINTMENT</th><th className="job-status-column">STATUS</th><th className="job-mechanic-column">MECHANIC</th>
+      {expanded && <th className="job-diagnostic-column">DIAGNOSTIC NOTE</th>}
+      {expanded && <th className="job-photos-column">DAMAGE PHOTOS</th>}
+      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <th className="job-update-column action-heading">UPDATE</th>}
+      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice) && <th className="job-actions-column action-heading">ACTIONS</th>}</tr></thead>
     <tbody>{jobs.map((job, index) => <tr key={job.id} data-job-row data-search={`${job.vehicleLabel} ${job.requestedService} ${job.status}`.toLowerCase()}>
-      <td><div className="vehicle-cell"><div className={`vehicle-icon vehicle-icon-${index % 4}`}><CarFront size={17} /></div><div><strong>{job.vehicleLabel.split(' · ')[0]}</strong><span>{job.vehicleLabel.split(' · ')[1] ?? 'Vehicle'}</span></div></div></td>
-      <td><span className="service-name">{job.requestedService}</span><span className="service-id">#{job.id.slice(-6).toUpperCase()}</span></td>
-      <td><div className="appointment-cell"><CalendarDays size={14} />{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Not scheduled'}</div></td>
-      <td><StatusBadge status={job.status} /></td>
-      <td>{job.assignedMechanicName || 'Unassigned'}</td>
-      {expanded && <td className="diagnostic-cell">
+      <td className="job-vehicle-column"><div className="vehicle-cell"><div className={`vehicle-icon vehicle-icon-${index % 4}`}><CarFront size={17} /></div><div><strong>{job.vehicleLabel.split(' · ')[0]}</strong><span>{job.vehicleLabel.split(' · ')[1] ?? 'Vehicle'}</span></div></div></td>
+      <td className="job-service-column"><span className="service-name">{job.requestedService}</span><span className="service-id">#{job.id.slice(-6).toUpperCase()}</span></td>
+      <td className="job-appointment-column"><div className="appointment-cell"><CalendarDays size={14} /><span>{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Not scheduled'}</span></div></td>
+      <td className="job-status-column"><StatusBadge status={job.status} /></td>
+      <td className="job-mechanic-column"><span className="job-mechanic-name">{job.assignedMechanicName || 'Unassigned'}</span></td>
+      {expanded && <td className="diagnostic-cell job-diagnostic-column">
         <span>{job.diagnosticNote?.trim() || 'No diagnostic note'}</span>
         {job.diagnosticNoteUpdatedAt && <small>Updated {dateTime.format(new Date(job.diagnosticNoteUpdatedAt))} · by {job.diagnosticNoteUpdatedBy}</small>}
       </td>}
-      {expanded && <td className="damage-photo-cell">
+      {expanded && <td className="damage-photo-cell job-photos-column">
         {job.damagePhotos?.length
           ? <div className="damage-photo-list">{job.damagePhotos.map((photoUrl) => <div className="damage-photo" key={photoUrl}>
             <ImagePreview url={photoUrl} alt="Job damage" className="damage-photo-image" />
@@ -823,19 +974,36 @@ function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onUploadPh
           </div>)}</div>
           : <span className="no-photos">No photos</span>}
       </td>}
-      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <td className="action-cell"><select aria-label={`Update status for ${job.vehicleLabel}`} value={job.status} onChange={(event) => onStatus(job, event.target.value as JobStatus)}>{Object.entries(statusNames).map(([status, name]) => <option key={status} value={status}>{name}</option>)}</select></td>}
-      {(canAssign || canEditDiagnostic || canManagePhotos) && <td className="action-cell">
-        {canAssign && <button className="button button-quiet" onClick={() => onAssign?.(job)}><UsersRound size={14} /> Assign Mechanic</button>}
-        {canEditDiagnostic && <button className="button button-quiet" onClick={() => onEditDiagnostic?.(job)}><Pencil size={14} /> Edit Diagnostic Note</button>}
-        {canManagePhotos && <label className={`button button-quiet photo-upload-button ${photoBusyJobId === job.id ? 'is-disabled' : ''}`}>
-          <Plus size={14} /> {photoBusyJobId === job.id ? 'Uploading…' : 'Upload Damage Photo'}
-          <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple disabled={photoBusyJobId === job.id}
-            onChange={(event) => {
-              const files = Array.from(event.currentTarget.files ?? [])
-              event.currentTarget.value = ''
-              if (files.length) onUploadPhotos?.(job, files)
-            }} />
-        </label>}
+      {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <td className="action-cell job-update-column"><select aria-label={`Update status for ${job.vehicleLabel}`} value={job.status} onChange={(event) => onStatus(job, event.target.value as JobStatus)}>{Object.entries(statusNames).map(([status, name]) => <option key={status} value={status}>{name}</option>)}</select></td>}
+      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice) && <td className="action-cell job-actions-column">
+        <details className="job-actions-menu">
+          <summary aria-label={`Actions for ${job.vehicleLabel}`} title="Actions"><MoreHorizontal size={18} /></summary>
+          <div className="job-actions-dropdown" role="menu">
+            {canAssign && <button type="button" className="job-action-option" role="menuitem" onClick={(event) => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              onAssign?.(job)
+            }}><UsersRound size={14} />Assign Mechanic</button>}
+            {canEditDiagnostic && <button type="button" className="job-action-option" role="menuitem" onClick={(event) => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              onEditDiagnostic?.(job)
+            }}><Pencil size={14} />Edit Diagnostic Note</button>}
+            {canCreateInvoice && <button type="button" className="job-action-option" role="menuitem" onClick={(event) => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              onCreateInvoice?.(job)
+            }}><FileText size={14} />Create Invoice</button>}
+            {canManagePhotos && <label className={`job-action-option ${photoBusyJobId === job.id ? 'is-disabled' : ''}`} role="menuitem">
+              <Plus size={14} />{photoBusyJobId === job.id ? 'Uploading…' : 'Upload Damage Photo'}
+              <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple disabled={photoBusyJobId === job.id}
+                aria-label={`Upload damage photo for ${job.vehicleLabel}`}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? [])
+                  event.currentTarget.value = ''
+                  event.currentTarget.closest('details')?.removeAttribute('open')
+                  if (files.length) onUploadPhotos?.(job, files)
+                }} />
+            </label>}
+          </div>
+        </details>
       </td>}
     </tr>)}</tbody>
   </table></div>
@@ -1059,6 +1227,49 @@ function VehicleMini({ vehicle }: { vehicle: Vehicle }) {
 
 function QuickAction({ icon: Icon, title, caption, onClick, tone }: { icon: typeof Plus; title: string; caption: string; onClick: () => void; tone: string }) {
   return <button className="quick-action" onClick={onClick}><span className={`quick-action-icon quick-${tone}`}><Icon size={17} /></span><span className="quick-action-copy"><strong>{title}</strong><span>{caption}</span></span><ArrowRight className="quick-arrow" size={16} /></button>
+}
+
+function InvoiceCreateModal({ job, onClose, onSaved }: {
+  job: Job
+  onClose: () => void
+  onSaved: (message: string) => Promise<void>
+}) {
+  const [amount, setAmount] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api('/invoices', {
+        method: 'POST',
+        body: JSON.stringify({ jobId: job.id, amount: Number(amount) }),
+      })
+      await onSaved('Invoice created and added to the customer portal.')
+    } catch (reason) {
+      setError((reason as ApiError).message || 'Could not create this invoice.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="invoice-create-title">
+      <div className="modal-heading"><div><div className="eyebrow"><span className="eyebrow-line" />CUSTOMER BILLING</div><h2 id="invoice-create-title">Create invoice</h2></div>
+        <button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button></div>
+      <form className="modal-form" onSubmit={submit}>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="modal-hint"><strong>{job.vehicleLabel}</strong><br />{job.requestedService}<br />The invoice will be linked to this job and marked unpaid.</div>
+        <label className="field-label">Amount (LKR)<input required type="number" min="0" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <div className="modal-actions">
+          <button type="button" className="button button-quiet" onClick={onClose}>Cancel</button>
+          <button className="button button-dark" disabled={busy}>{busy ? 'Creating…' : 'Create invoice'}<ArrowRight size={15} /></button>
+        </div>
+      </form>
+    </section>
+  </div>
 }
 
 function JobActionModal({ kind, job, onClose, onSaved }: {

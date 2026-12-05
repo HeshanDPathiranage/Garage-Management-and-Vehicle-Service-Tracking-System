@@ -222,13 +222,13 @@
 .stock-clear strong { color: #596258; font-size: 9px; }
 .stock-clear span { color: #a1a49c; font-size: 8px; }
 
-.full-job-panel { padding: 18px 19px 0; }
+.full-job-panel { overflow: visible; padding: 18px 19px 0; }
 .full-job-panel > .panel-heading { margin-bottom: 14px; }
 .table-tools { display: flex; align-items: center; gap: 9px; }
 .search-box { display: flex; align-items: center; gap: 7px; min-width: 190px; height: 31px; padding: 0 9px; border: 1px solid #eeece6; border-radius: 6px; color: #a3a59d; background: #fdfcf9; }
 .search-box input { width: 100%; border: 0; outline: 0; color: #555950; background: transparent; font-size: 9px; }
 .search-box input::placeholder { color: #b0b2aa; }
-.table-scroll-expanded { min-height: 180px; }
+.table-scroll-expanded { min-height: 180px; overflow: visible; }
 .table-scroll-expanded .data-table th { position: sticky; top: 0; background: #fff; }
 .loading-state { padding: 25px 6px; color: #92958d; font-size: 10px; }
 .parts-table th, .parts-table td { padding-top: 12px; padding-bottom: 12px; }
@@ -441,7 +441,7 @@
   .quick-footer { font-size: 7px; }
   .jobs-panel, .full-job-panel { padding: 14px 12px 0; }
   .jobs-panel-heading { align-items: flex-start; }
-  .data-table { min-width: 650px; }
+  .table-scroll:not(.table-scroll-expanded) .data-table { min-width: 650px; }
   .bottom-grid { grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
   .fleet-panel, .stock-panel { min-height: 155px; padding: 14px 13px; }
   .vehicle-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -482,17 +482,49 @@
 .audit-table details { max-width: 280px; white-space: normal; }
 .audit-table summary { cursor: pointer; color: #5e625a; }
 .audit-table details span { display: block; padding-top: 5px; color: #898d84; }
-.diagnostic-cell { min-width: 210px; white-space: normal; }
-.diagnostic-cell small { display: block; margin-top: 4px; color: #999c94; font-size: 8px; }
-.damage-photo-cell { min-width: 170px; white-space: normal; }
-.damage-photo-list { display: flex; flex-wrap: wrap; gap: 7px; }
-.damage-photo { position: relative; width: 58px; height: 58px; }
+.job-card-table { width: 100%; min-width: 0; table-layout: fixed; white-space: normal; }
+.job-card-table th, .job-card-table td { min-width: 0; padding-right: 5px; padding-left: 5px; overflow-wrap: anywhere; }
+.job-card-table th { padding-top: 9px; padding-bottom: 9px; font-size: 7px; letter-spacing: .4px; }
+.job-card-table .job-vehicle-column { width: 14%; }
+.job-card-table .job-service-column { width: 12%; }
+.job-card-table .job-appointment-column { width: 11%; }
+.job-card-table .job-status-column { width: 10%; }
+.job-card-table .job-mechanic-column { width: 10%; }
+.job-card-table .job-diagnostic-column { width: 15%; }
+.job-card-table .job-photos-column { width: 11%; }
+.job-card-table .job-update-column { width: 11%; }
+.job-card-table .job-actions-column { width: 6%; }
+.job-card-table .vehicle-cell { min-width: 0; gap: 5px; }
+.job-card-table .vehicle-icon { width: 25px; height: 25px; }
+.job-card-table .vehicle-cell > div:last-child { min-width: 0; overflow: hidden; }
+.job-card-table .vehicle-cell strong, .job-card-table .vehicle-cell span,
+.job-card-table .job-mechanic-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-card-table .service-name { max-width: 100%; white-space: nowrap; }
+.job-card-table .appointment-cell { min-width: 0; gap: 4px; overflow: hidden; white-space: nowrap; font-size: 8px; }
+.job-card-table .appointment-cell svg { flex: 0 0 auto; }
+.job-card-table .appointment-cell span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.diagnostic-cell { min-width: 0; max-width: 180px; white-space: normal; }
+.diagnostic-cell > span, .diagnostic-cell small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diagnostic-cell small { margin-top: 4px; color: #999c94; font-size: 8px; }
+.damage-photo-cell { min-width: 0; max-width: 150px; white-space: normal; }
+.damage-photo-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
+.damage-photo { position: relative; width: 36px; height: 36px; flex: 0 0 auto; }
 .damage-photo-image { display: block; width: 100%; height: 100%; border: 1px solid #e8e6df; border-radius: 6px; object-fit: cover; background: #f7f6f2; }
 .photo-remove-button { position: absolute; top: -5px; right: -5px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid #fff; border-radius: 50%; color: #fff; background: #a95850; cursor: pointer; }
 .no-photos { color: #a1a39b; font-size: 8px; }
 .photo-upload-button { position: relative; overflow: hidden; }
 .photo-upload-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .photo-upload-button input:disabled, .photo-upload-button.is-disabled { cursor: not-allowed; opacity: .6; }
+.job-actions-menu { position: relative; display: flex; justify-content: center; overflow: visible; }
+.job-actions-menu > summary { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #eeece6; border-radius: 6px; color: #73776e; background: #fff; cursor: pointer; list-style: none; }
+.job-actions-menu > summary::-webkit-details-marker { display: none; }
+.job-actions-menu > summary:hover, .job-actions-menu[open] > summary { color: #997746; border-color: #d9c8a9; background: #fbf8f1; }
+.job-actions-dropdown { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; display: grid; width: 190px; padding: 5px; border: 1px solid #e9e7e1; border-radius: 7px; background: #fff; box-shadow: 0 8px 24px #25251b1c; }
+.job-action-option { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 33px; padding: 7px 8px; border: 0; border-radius: 4px; color: #5e625a; background: transparent; font: inherit; font-size: 9px; text-align: left; white-space: nowrap; cursor: pointer; }
+.job-action-option:hover { color: #82683e; background: #f8f6f0; }
+.job-action-option input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.job-action-option.is-disabled { color: #a1a39b; cursor: not-allowed; }
+.job-card-table .action-cell select { width: 100%; max-width: 105px; padding-right: 16px; padding-left: 5px; font-size: 8px; }
 .part-thumbnail { width: 29px; height: 29px; border-radius: 8px; object-fit: cover; }
 .image-loading, .image-unavailable { display: grid; place-items: center; overflow: hidden; color: #a0a29b; background: #f3f2ed; font-size: 7px; text-align: center; }
 .image-upload-panel { display: grid; gap: 9px; padding: 12px; border: 1px solid #eeece6; border-radius: 7px; background: #fdfcf9; }
@@ -508,4 +540,65 @@
 }
 @media (max-width: 480px) {
   .audit-filters { grid-template-columns: 1fr; }
+}
+.customer-portal { min-height: 100vh; background: var(--canvas); }
+.customer-portal-header { min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px max(24px, calc((100vw - 1120px) / 2)); border-bottom: 1px solid #eae8e2; background: #fff; }
+.customer-portal-brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+.customer-portal-brand .brand-mark { width: 36px; height: 36px; }
+.customer-portal-brand > span:last-child { display: grid; gap: 4px; }
+.customer-portal-brand strong { color: #33372f; font-size: 11px; letter-spacing: 1.3px; }
+.customer-portal-brand small { color: #94978f; font-size: 8px; letter-spacing: 1.1px; }
+.customer-portal-account { display: flex; align-items: center; gap: 10px; color: #6d7168; font-size: 10px; }
+.customer-portal-main { width: min(1120px, 100%); margin: 0 auto; padding: 38px 24px 55px; }
+.customer-portal-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 26px; }
+.customer-portal-heading h1 { margin: 9px 0 5px; color: #272a23; font-family: Georgia, "Times New Roman", serif; font-size: clamp(29px, 3vw, 37px); font-weight: 500; letter-spacing: -.9px; }
+.customer-portal-heading p, .customer-section-heading p { margin: 0; color: #92958d; font-size: 10px; }
+.customer-portal-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 1px; border-bottom: 1px solid #e8e6e0; }
+.customer-tab { display: inline-flex; align-items: center; gap: 8px; padding: 11px 13px; border: 0; border-bottom: 2px solid transparent; color: #858980; background: transparent; font-size: 10px; white-space: nowrap; }
+.customer-tab-active { border-bottom-color: #c49349; color: #484c43; font-weight: 650; }
+.customer-tab > span { min-width: 19px; padding: 2px 5px; border-radius: 12px; color: #86897f; background: #f0efea; font-size: 8px; text-align: center; }
+.customer-portal-section { padding-top: 21px; }
+.customer-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 15px; }
+.customer-section-heading h2 { margin: 0 0 5px; color: #41453d; font-family: Georgia, "Times New Roman", serif; font-size: 19px; font-weight: 500; }
+.customer-vehicle-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+.customer-vehicle-card { padding: 17px; border: 1px solid #e9e7e1; border-radius: 9px; background: #fff; }
+.customer-vehicle-card-top { display: flex; align-items: flex-start; justify-content: space-between; }
+.customer-vehicle-card h3 { margin: 14px 0 6px; color: #3a3e36; font-family: Georgia, serif; font-size: 16px; font-weight: 500; }
+.customer-vehicle-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; padding-top: 11px; border-top: 1px solid #f1f0ec; }
+.customer-vehicle-footer > span { display: flex; align-items: center; gap: 5px; color: #969990; font-size: 9px; white-space: nowrap; }
+.customer-job-list { display: grid; gap: 11px; }
+.customer-job-card { padding: 17px 18px; border: 1px solid #e9e7e1; border-radius: 9px; background: #fff; }
+.customer-job-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.customer-job-card-heading > div { display: grid; gap: 5px; }
+.customer-job-vehicle { color: #484c43; font-size: 11px; font-weight: 650; }
+.customer-job-id { color: #a0a29b; font-size: 8px; }
+.customer-job-service { margin: 12px 0; color: #555950; font-size: 11px; }
+.customer-job-meta { display: flex; flex-wrap: wrap; gap: 14px; color: #92958d; font-size: 9px; }
+.customer-job-meta span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.customer-job-note { display: grid; gap: 5px; margin-top: 13px; padding: 10px 11px; border-radius: 6px; color: #777b73; background: #f8f7f3; font-size: 9px; }
+.customer-job-note strong { color: #53574e; font-weight: 650; }
+.customer-job-photo-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.customer-job-photo { width: 74px; height: 64px; border-radius: 5px; object-fit: cover; background: #f4f3ef; }
+.customer-invoice-panel { overflow: hidden; }
+.customer-invoice-table { white-space: nowrap; }
+.customer-invoice-table td { font-size: 9px; }
+.invoice-status { display: inline-flex; padding: 4px 8px; border-radius: 12px; font-size: 8px; font-weight: 650; }
+.invoice-status-unpaid { color: #a56d38; background: #faf2e4; }
+.invoice-status-paid { color: #66836a; background: #edf4ee; }
+@media (max-width: 700px) {
+  .customer-portal-header { padding-right: 17px; padding-left: 17px; }
+  .customer-portal-account > span { display: none; }
+  .customer-portal-main { padding: 27px 16px 38px; }
+  .customer-portal-heading { align-items: flex-start; flex-direction: column; }
+  .customer-vehicle-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .customer-portal-brand strong { font-size: 10px; }
+  .customer-portal-brand small { font-size: 7px; }
+  .customer-portal-header .button { min-height: 32px; padding: 0 9px; }
+  .customer-section-heading { align-items: flex-start; }
+  .customer-vehicle-grid { grid-template-columns: 1fr; }
+  .customer-job-card { padding: 14px; }
+  .customer-job-card-heading { align-items: flex-start; flex-direction: column; }
+  .customer-invoice-table { min-width: 650px; }
 }

@@ -77,8 +77,9 @@ public class JobService {
         if (role == Role.CUSTOMER && !vehicle.ownerId().equals(actorId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You can only book service for your own vehicle");
         }
-        if (role != Role.CUSTOMER && role != Role.RECEPTIONIST) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only customers and reception can request appointments");
+        if (role != Role.CUSTOMER && role != Role.RECEPTIONIST && role != Role.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Only administrators, customers, and reception can request appointments");
         }
         if (request.appointmentAt().isBefore(Instant.now())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Appointment time must be in the future");

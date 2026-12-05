@@ -30,12 +30,12 @@ Choose and enter your own password; the example is a placeholder, not a working 
 
 ## Roles and access
 
-- **ADMIN:** View workshop jobs and vehicles; assign/reassign mechanics and update job status; manage spare-part catalog and issue stock; view overall dashboard metrics and audit logs; create/list mechanics and reception accounts from the Team Accounts screen or `GET|POST /api/users/staff`.
+- **ADMIN:** View workshop jobs and vehicles; assign/reassign mechanics and update job status; manage spare-part catalog and issue stock; view overall dashboard metrics and audit logs; create/list mechanics and reception accounts from the Team Accounts screen or `GET|POST /api/users/staff`; issue invoices for jobs.
 - **MECHANIC:** View jobs assigned to them; update their assigned job status, add or replace a diagnostic note, upload/remove damage photos, and issue spare parts; view vehicles and inventory.
-- **RECEPTIONIST:** Create customer accounts and register their vehicles; book appointments, view all job cards, assign/reassign mechanics, and upload/remove damage photos; cannot change job stages or modify inventory.
-- **CUSTOMER:** Register and sign in; manage their own vehicles; request appointments and track their own job cards, including viewing damage photos.
+- **RECEPTIONIST:** Create customer accounts and register their vehicles; book appointments, view all job cards, assign/reassign mechanics, upload/remove damage photos, and issue invoices; cannot change job stages or modify inventory.
+- **CUSTOMER:** Register and sign in; use the customer portal to manage their own vehicles, request appointments, track service history (including damage photos), and view invoices for their jobs.
 
-Invoices, payment collection, and PDF exports are not included yet.
+Invoices are manually issued by admin/reception with an amount and default to unpaid. Payment collection and PDF exports are not included.
 The notification bell shows live low-stock alerts to admins and pending appointment alerts to admin/reception; mechanics and customers see their active job cards. These alerts are derived from current data and are not a persisted inbox.
 
 For production/CI, provide these backend environment variables instead:
@@ -62,6 +62,7 @@ The backend defaults to the `theekshana_motors` database. The inventory deductio
 - `GET|POST /api/vehicles`
 - `POST /api/vehicles/customer/{customerId}` (admin/reception)
 - `GET|POST /api/jobs` (customers and reception can submit appointment requests)
+- `GET /api/invoices` (customer's own invoices), `POST /api/invoices` (admin/reception issue one unpaid invoice per job)
 - `PATCH /api/jobs/{id}/status` (admin/mechanic), `PATCH /api/jobs/{id}/assign` (admin/reception), `PUT /api/jobs/{id}/diagnostics` (admin/mechanic; replaces or clears the diagnostic note)
 - `POST /api/upload` (staff image upload, JPEG/PNG/GIF/WebP up to 5 MB), `GET /api/uploads/{id}` (authenticated image data)
 - `POST /api/jobs/{id}/damage-photos`, `DELETE /api/jobs/{id}/damage-photos/{imageId}` (admin/mechanic/reception; add/remove job damage photos)
@@ -73,4 +74,4 @@ The backend defaults to the `theekshana_motors` database. The inventory deductio
 - `GET /api/dashboard/summary` (role-scoped operational counts)
 - `GET /api/audit-logs` (admin; paginated, filterable audit events)
 
-Refresh tokens are single-use, rotated on refresh, stored as hashes, and removed on logout; expired sessions are removed by MongoDB TTL indexing. All API responses use `{ "success": true, "data": ..., "message": ... }`. Invoices, payment collection, and PDF export are intentionally deferred to the next delivery phase.
+Refresh tokens are single-use, rotated on refresh, stored as hashes, and removed on logout; expired sessions are removed by MongoDB TTL indexing. All API responses use `{ "success": true, "data": ..., "message": ... }`. Payment collection and PDF export remain deferred.

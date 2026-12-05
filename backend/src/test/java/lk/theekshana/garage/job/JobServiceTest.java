@@ -61,6 +61,43 @@ class JobServiceTest {
     }
 
     @Test
+    void createsAppointmentWithInitializedDamagePhotosAndStatusHistory() {
+        when(vehicles.findById("vehicle-id")).thenReturn(Optional.of(vehicle()));
+        when(jobs.save(any(JobCard.class))).thenAnswer(invocation -> {
+            JobCard saved = invocation.getArgument(0);
+            return new JobCard("new-job-id", saved.vehicleId(), saved.customerId(), saved.assignedMechanicId(),
+                    saved.requestedService(), saved.appointmentAt(), saved.status(), saved.laborTasks(),
+                    saved.usedParts(), saved.damagePhotos(), saved.statusHistory(), saved.diagnosticNote(),
+                    saved.diagnosticNoteUpdatedAt(), saved.diagnosticNoteUpdatedBy(), saved.createdAt(),
+                    saved.updatedAt(), saved.modifiedBy());
+        });
+
+        JobDtos.JobView result = service.requestAppointment("customer-id", "CUSTOMER",
+                new JobDtos.AppointmentRequest("vehicle-id", "Brake inspection",
+                        Instant.now().plusSeconds(3600)));
+
+        assertEquals("new-job-id", result.id());
+        assertEquals(JobStatus.PENDING_APPOINTMENT, result.status());
+        assertTrue(result.damagePhotos().isEmpty());
+        assertEquals(1, result.statusHistory().size());
+        verify(auditLogs).save(argThat((AuditLog log) -> log.action().equals("APPOINTMENT_REQUESTED")));
+    }
+
+    @Test
+    void allowsAdministratorToRequestServiceForCustomerVehicle() {
+        when(vehicles.findById("vehicle-id")).thenReturn(Optional.of(vehicle()));
+        when(jobs.save(any(JobCard.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        JobDtos.JobView result = service.requestAppointment("admin-id", "ADMIN",
+                new JobDtos.AppointmentRequest("vehicle-id", "Brake inspection",
+                        Instant.now().plusSeconds(3600)));
+
+        assertEquals("customer-id", result.customerId());
+        assertEquals(JobStatus.PENDING_APPOINTMENT, result.status());
+        assertTrue(result.damagePhotos().isEmpty());
+    }
+
+    @Test
     void setsNewDiagnosticNoteAndAuditsIt() {
         prepareDiagnosticUpdate(Role.ADMIN, null);
 

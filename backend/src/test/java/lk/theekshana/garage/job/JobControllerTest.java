@@ -2,6 +2,9 @@ package lk.theekshana.garage.job;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -29,6 +32,33 @@ class JobControllerTest {
     @MockBean private JobService jobService;
     @MockBean private JwtService jwtService;
     @MockBean private UserRepository userRepository;
+
+    @Test
+    @WithMockUser(username = "admin-id", roles = "ADMIN")
+    void adminCanRequestAppointment() throws Exception {
+        when(jobService.requestAppointment(eq("admin-id"), eq("ADMIN"), any(JobDtos.AppointmentRequest.class)))
+                .thenReturn(jobView());
+
+        mockMvc.perform(post("/api/jobs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vehicleId\":\"vehicle-id\",\"requestedService\":\"Brake inspection\","
+                                + "\"appointmentAt\":\"2027-01-01T10:00:00Z\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        verify(jobService).requestAppointment(eq("admin-id"), eq("ADMIN"), any(JobDtos.AppointmentRequest.class));
+    }
+
+    @Test
+    @WithMockUser(username = "mechanic-id", roles = "MECHANIC")
+    void deniedAppointmentRequestReturnsForbiddenNotInternalServerError() throws Exception {
+        mockMvc.perform(post("/api/jobs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vehicleId\":\"vehicle-id\",\"requestedService\":\"Brake inspection\","
+                                + "\"appointmentAt\":\"2027-01-01T10:00:00Z\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value("Access denied"));
+    }
 
     @Test
     @WithMockUser(username = "reception-id", roles = "RECEPTIONIST")

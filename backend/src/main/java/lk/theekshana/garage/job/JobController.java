@@ -30,7 +30,7 @@ public class JobController {
     }
 
     @PostMapping("/jobs")
-    @PreAuthorize("hasAnyRole('CUSTOMER', 'RECEPTIONIST')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'RECEPTIONIST', 'CUSTOMER')")
     public ApiResponse<JobDtos.JobView> requestAppointment(Authentication authentication,
             @Valid @RequestBody JobDtos.AppointmentRequest request) {
         String actorRole = authentication.getAuthorities().iterator().next().getAuthority().replace("ROLE_", "");

@@ -54,6 +54,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/upload").hasAnyRole("ADMIN", "MECHANIC", "RECEPTIONIST")
                         .requestMatchers("/api/uploads/**").authenticated()
                         .requestMatchers("/api/audit-logs/**").hasRole("ADMIN")
+                        .requestMatchers("/api/invoices/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/users/mechanics").hasAnyRole("ADMIN", "RECEPTIONIST")
                         .requestMatchers("/api/users/customers/**").hasAnyRole("ADMIN", "RECEPTIONIST")
                         .requestMatchers("/api/users/**").hasRole("ADMIN")
