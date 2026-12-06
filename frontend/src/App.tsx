@@ -23,6 +23,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  MapPin,
   Menu,
   MoreHorizontal,
   Package,
@@ -993,6 +994,67 @@ function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister:
             <button type="button" className="landing-cta-ghost" onClick={onLogin}>
               Client Login
             </button>
+          </div>
+        </motion.div>
+      </section>
+
+      <section className="landing-location-section" id="location">
+        <motion.div
+          className="landing-location-grid"
+          initial={{ opacity: 0, y: 28 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.25 }}
+          transition={{ duration: 0.65, ease: 'easeOut' }}
+        >
+          <div className="landing-map-frame">
+            <iframe
+              title="Theekshana Motors workshop location"
+              src="https://maps.google.com/maps?q=Theekshana+Motors,+17+Piliyandala+Rd,+Maharagama+10280&t=&z=15&ie=UTF8&iwloc=&output=embed"
+              loading="lazy"
+              referrerPolicy="no-referrer-when-downgrade"
+              allowFullScreen
+            />
+          </div>
+
+          <div className="landing-location-details">
+            <div className="landing-kicker"><span /> VISIT OUR WORKSHOP</div>
+            <h2>Visit Theekshana Motors</h2>
+            <p>
+              Drop by our Maharagama service atelier for diagnostics, scheduled maintenance, or bespoke mechanical consultations.
+            </p>
+
+            <div className="landing-location-items">
+              <div className="landing-location-item">
+                <span className="landing-location-icon"><MapPin size={18} /></span>
+                <div>
+                  <strong>Address</strong>
+                  <span>17 Piliyandala Rd, Maharagama 10280</span>
+                </div>
+              </div>
+              <div className="landing-location-item">
+                <span className="landing-location-icon"><Clock3 size={18} /></span>
+                <div>
+                  <strong>Opening Hours</strong>
+                  <span>Mon - Sat: 8:00 AM - 6:00 PM</span>
+                </div>
+              </div>
+              <div className="landing-location-item">
+                <span className="landing-location-icon"><Phone size={18} /></span>
+                <div>
+                  <strong>Contact Number</strong>
+                  <span>077 123 4567</span>
+                </div>
+              </div>
+            </div>
+
+            <a
+              className="landing-cta-gold"
+              href="https://maps.google.com/maps?q=Theekshana+Motors,+17+Piliyandala+Rd,+Maharagama+10280"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Get Directions <ArrowUpRight size={16} />
+            </a>
           </div>
         </motion.div>
       </section>

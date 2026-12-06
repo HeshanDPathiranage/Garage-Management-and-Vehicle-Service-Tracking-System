@@ -1,11 +1,19 @@
 @import "tailwindcss";
 
 :root {
+  --bg-main: #0a0a0a;
+  --bg-surface: #141414;
+  --bg-card: #1a1a1a;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --border-color: #2a2a2a;
+  --accent-gold: #d4af37;
   --font-heading: 'Space Grotesk', sans-serif;
   --font-body: 'Manrope', sans-serif;
   font-family: var(--font-body);
-  color: #242820;
-  background: #f6f5f1;
+  color: var(--text-main);
+  background: var(--bg-main);
+  color-scheme: dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -19,6 +27,8 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  color: var(--text-main);
+  background: var(--bg-main);
   font-family: var(--font-body);
   line-height: 1.55;
 }
@@ -40,4 +50,4 @@ button, input, select, textarea {
 }
 button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .7; }
-::selection { color: #1d211c; background: #eddcb9; }
+::selection { color: #0a0a0a; background: #d4af37; }
