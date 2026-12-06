@@ -1,4 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8080/api'
+const configuredApiBase = (import.meta.env.VITE_API_URL ?? 'http://localhost:8080').replace(/\/+$/, '')
+const API_BASE = /\/api$/i.test(configuredApiBase) ? configuredApiBase : `${configuredApiBase}/api`
 let accessToken: string | null = localStorage.getItem('garage_token')
 let refreshToken: string | null = localStorage.getItem('garage_refresh_token')
 let refreshInFlight: Promise<boolean> | null = null
@@ -19,10 +20,11 @@ export async function api<T>(
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
   const { auth = true, headers, ...requestOptions } = options
-  let response = await send(path, requestOptions, headers, auth)
-  if (response.status === 401 && auth && refreshToken && path !== '/auth/refresh') {
+  const apiPath = normalizeApiPath(path)
+  let response = await send(apiPath, requestOptions, headers, auth)
+  if (response.status === 401 && auth && refreshToken && apiPath !== '/auth/refresh') {
     if (await refreshSession()) {
-      response = await send(path, requestOptions, headers, auth)
+      response = await send(apiPath, requestOptions, headers, auth)
     }
   }
   const body = await response.json().catch(() => null) as
@@ -45,6 +47,12 @@ function send(path: string, options: RequestInit, headers: HeadersInit | undefin
       ...headers,
     },
   })
+}
+
+function normalizeApiPath(path: string) {
+  const leadingSlashPath = path.startsWith('/') ? path : `/${path}`
+  if (leadingSlashPath === '/api') return '/'
+  return leadingSlashPath.startsWith('/api/') ? leadingSlashPath.slice(4) : leadingSlashPath
 }
 
 function refreshSession(): Promise<boolean> {
