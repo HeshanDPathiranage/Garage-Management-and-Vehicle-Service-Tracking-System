@@ -13,6 +13,7 @@ import lk.theekshana.garage.audit.AuditLogRepository;
 import lk.theekshana.garage.inventory.InventoryDtos;
 import lk.theekshana.garage.inventory.SparePart;
 import lk.theekshana.garage.inventory.SparePartRepository;
+import lk.theekshana.garage.notification.NotificationService;
 import lk.theekshana.garage.user.Role;
 import lk.theekshana.garage.user.User;
 import lk.theekshana.garage.user.UserRepository;
@@ -44,10 +45,11 @@ public class JobService {
     private final AuditLogRepository auditLogs;
     private final MongoTemplate mongoTemplate;
     private final UploadedImageRepository uploadedImages;
+    private final NotificationService notificationService;
 
     public JobService(JobCardRepository jobs, VehicleRepository vehicles, UserRepository users,
                       SparePartRepository parts, AuditLogRepository auditLogs, MongoTemplate mongoTemplate,
-                      UploadedImageRepository uploadedImages) {
+                      UploadedImageRepository uploadedImages, NotificationService notificationService) {
         this.jobs = jobs;
         this.vehicles = vehicles;
         this.users = users;
@@ -55,6 +57,7 @@ public class JobService {
         this.auditLogs = auditLogs;
         this.mongoTemplate = mongoTemplate;
         this.uploadedImages = uploadedImages;
+        this.notificationService = notificationService;
     }
 
     public List<JobDtos.JobView> list(String actorId) {
@@ -114,6 +117,12 @@ public class JobService {
         jobs.save(updated);
         auditLogs.save(new AuditLog(actorId, actor.getRole().name(), "JOB_STATUS_CHANGED",
                 "job_cards", job.id(), job.status().name(), nextStatus.name()));
+        String vehicleName = vehicles.findById(job.vehicleId())
+                .map(vehicle -> vehicle.make() + " " + vehicle.model() + " (" + vehicle.licensePlate() + ")")
+                .orElse("your vehicle");
+        notificationService.createForUser(
+                job.customerId(),
+                "Service update for " + vehicleName + ": status changed to " + readableStatus(nextStatus) + ".");
         return toView(updated);
     }
 
@@ -334,5 +343,17 @@ public class JobService {
 
     static boolean isAllowedTransition(JobStatus current, JobStatus next) {
         return ALLOWED_TRANSITIONS.getOrDefault(current, Set.of()).contains(next);
+    }
+
+    private static String readableStatus(JobStatus status) {
+        return switch (status) {
+            case PENDING_APPOINTMENT -> "Requested";
+            case CHECKED_IN -> "Checked In";
+            case IN_PROGRESS -> "In Progress";
+            case AWAITING_PARTS -> "Awaiting Parts";
+            case QUALITY_CHECK -> "Quality Check";
+            case COMPLETED -> "Completed";
+            case DELIVERED -> "Delivered";
+        };
     }
 }

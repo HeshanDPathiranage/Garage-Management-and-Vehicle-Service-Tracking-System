@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { motion, useScroll, useTransform } from 'framer-motion'
 import {
   Activity,
   ArrowDownRight,
@@ -38,7 +39,11 @@ import {
 } from 'lucide-react'
 import { api, setAuthTokens, type ApiError } from './api'
 import './App.css'
+import fleetBayImg from './assets/fleet-bay.jpg'
+import fleetEngineImg from './assets/fleet-engine.jpg'
+import fleetGtImg from './assets/fleet-gt.jpg'
 const StatusChart = lazy(() => import('./components/StatusChart'))
+const HeroWheel3D = lazy(() => import('./components/HeroWheel3D'))
 
 type Role = 'ADMIN' | 'MECHANIC' | 'RECEPTIONIST' | 'CUSTOMER'
 type User = { id: string; fullName: string; email: string; role: Role }
@@ -97,6 +102,26 @@ type Invoice = {
   amount: number
   invoiceDate: string
   status: 'PAID' | 'UNPAID'
+}
+type InspectionStatus = 'PENDING' | 'APPROVED' | 'DECLINED'
+type InspectionItem = {
+  id: string
+  jobId: string
+  partName: string
+  description: string
+  photoUrl: string | null
+  estimatedCost: number
+  status: InspectionStatus
+  createdAt: string
+  updatedAt: string
+  createdBy: string
+}
+type CustomerNotification = {
+  id: string
+  userId: string
+  message: string
+  isRead: boolean
+  createdAt: string
 }
 type Summary = {
   activeJobs: number
@@ -230,11 +255,13 @@ function App() {
   const [modal, setModal] = useState<'vehicle' | 'appointment' | 'part' | 'partUsage' | 'customerVehicle' | null>(null)
   const [jobAction, setJobAction] = useState<{ kind: 'assign' | 'diagnostic'; job: Job } | null>(null)
   const [invoiceJob, setInvoiceJob] = useState<Job | null>(null)
+  const [inspectionJob, setInspectionJob] = useState<Job | null>(null)
   const [editingPart, setEditingPart] = useState<Part | null>(null)
   const [photoBusyJobId, setPhotoBusyJobId] = useState<string | null>(null)
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [authNotice, setAuthNotice] = useState('')
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | null>(null)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const notificationRef = useRef<HTMLDivElement>(null)
 
@@ -376,6 +403,7 @@ function App() {
     setModal(null)
     setJobAction(null)
     setInvoiceJob(null)
+    setInspectionJob(null)
     setEditingPart(null)
   }
 
@@ -436,17 +464,31 @@ function App() {
   }
 
   if (!user) {
+    if (authModalMode || authNotice) {
+      return (
+        <AuthScreen
+          initialMode={authModalMode ?? 'login'}
+          notice={authNotice}
+          onBack={() => {
+            setAuthModalMode(null)
+            setAuthNotice('')
+          }}
+          onAuthenticated={(authenticatedUser, token, refreshToken) => {
+            setAuthTokens(token, refreshToken)
+            localStorage.setItem('garage_user', JSON.stringify(authenticatedUser))
+            setAuthNotice('')
+            setAuthModalMode(null)
+            setLoading(true)
+            setPage('Overview')
+            setUser(authenticatedUser)
+          }}
+        />
+      )
+    }
     return (
-      <AuthScreen
-        notice={authNotice}
-        onAuthenticated={(authenticatedUser, token, refreshToken) => {
-          setAuthTokens(token, refreshToken)
-          localStorage.setItem('garage_user', JSON.stringify(authenticatedUser))
-          setAuthNotice('')
-          setLoading(true)
-          setPage('Overview')
-          setUser(authenticatedUser)
-        }}
+      <LandingPage
+        onLogin={() => setAuthModalMode('login')}
+        onRegister={() => setAuthModalMode('register')}
       />
     )
   }
@@ -462,6 +504,8 @@ function App() {
         notice={notice}
         onClearError={() => setError('')}
         onClearNotice={() => setNotice('')}
+        onNotice={setNotice}
+        onRefresh={refresh}
         onAddVehicle={() => setModal('vehicle')}
         onRequestService={() => setModal('appointment')}
         onSignOut={signOut}
@@ -592,6 +636,7 @@ function App() {
             onAssign={(job) => setJobAction({ kind: 'assign', job })}
             onEditDiagnostic={(job) => setJobAction({ kind: 'diagnostic', job })}
             onCreateInvoice={setInvoiceJob}
+            onInspect={setInspectionJob}
             onUploadPhotos={handleUploadDamagePhotos} onRemovePhoto={handleRemoveDamagePhoto}
             photoBusyJobId={photoBusyJobId} />}
           {page === 'Vehicles' && <Vehicles vehicles={vehicles} user={user} onAdd={() => setModal('vehicle')} onBook={() => setModal('appointment')} />}
@@ -641,12 +686,337 @@ function App() {
           onSaved={async (message) => { setInvoiceJob(null); setNotice(message); await refresh() }}
         />
       )}
+      {inspectionJob && (
+        <DviInspectionModal
+          key={inspectionJob.id}
+          job={inspectionJob}
+          onClose={() => setInspectionJob(null)}
+          onNotice={setNotice}
+        />
+      )}
     </div>
   )
 }
 
-function AuthScreen({ onAuthenticated, notice }: { onAuthenticated: (user: User, token: string, refreshToken: string) => void; notice: string }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+const landingServices = [
+  {
+    icon: ShieldCheck,
+    tag: 'TRANSPARENCY',
+    title: 'Digital Vehicle Inspection',
+    description: 'High-resolution fault photography, technician notes, and itemized LKR estimates delivered directly for your approval before work begins.',
+  },
+  {
+    icon: Activity,
+    tag: 'TELEMETRY',
+    title: 'Real-Time Bay Tracking',
+    description: 'Follow every stage from check-in and inspection through repair and quality sign-off with instant portal status notifications.',
+  },
+  {
+    icon: Gauge,
+    tag: 'ENGINEERING',
+    title: 'OEM-Grade Diagnostics',
+    description: 'Precision calibration, ECU telemetry, and mechanical restoration tailored for European, Japanese, and performance drivetrains.',
+  },
+  {
+    icon: Package,
+    tag: 'INVENTORY',
+    title: 'Verified Parts & Billing',
+    description: 'Serialized OEM spare-part allocation linked straight to your job card with clean, itemized digital invoicing.',
+  },
+] as const
+
+const landingStats = [
+  { icon: Gauge, value: '99.4%', label: 'Diagnostic precision', detail: 'OEM-level telemetry verification' },
+  { icon: ShieldCheck, value: '100%', label: 'DVI cost approval', detail: 'Zero surprise repairs, ever' },
+  { icon: Clock3, value: '15s', label: 'Live portal sync', detail: 'Instant milestone notifications' },
+  { icon: Wrench, value: '24/7', label: 'Digital history', detail: 'Full service & invoice archive' },
+] as const
+
+const landingFleet = [
+  {
+    image: fleetGtImg,
+    kicker: 'GRAND TOURER CARE',
+    title: 'Obsidian Studio Precision',
+    caption: 'Climate-controlled inspection bays engineered for flagship coupes and executive sedans.',
+  },
+  {
+    image: fleetBayImg,
+    kicker: 'DIAGNOSTIC ARCHITECTURE',
+    title: 'Flush-Lift Service Bays',
+    caption: 'Low-clearance hydraulic bays paired with digital inspection tablets at every station.',
+  },
+  {
+    image: fleetEngineImg,
+    kicker: 'POWERTRAIN CRAFT',
+    title: 'Twin-Turbo & Hybrid Mastery',
+    caption: 'Cleanroom-grade assembly standards for forced-induction and electrified powertrains.',
+  },
+] as const
+
+function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister: () => void }) {
+  const heroRef = useRef<HTMLElement>(null)
+  const { scrollYProgress } = useScroll({
+    target: heroRef,
+    offset: ['start start', 'end start'],
+  })
+  const heroStageY = useTransform(scrollYProgress, [0, 1], [0, 90])
+  const heroCopyY = useTransform(scrollYProgress, [0, 1], [0, 42])
+
+  return (
+    <div className="landing-page" id="home">
+      <div className="landing-ambient-glow" aria-hidden="true" />
+
+      <header className="landing-nav">
+        <a href="#home" className="landing-brand">
+          <span className="landing-brand-mark"><Wrench size={18} strokeWidth={2.2} /></span>
+          <span>
+            <strong>THEEKSHANA</strong>
+            <small>MOTORS · GARAGE</small>
+          </span>
+        </a>
+        <nav className="landing-nav-links" aria-label="Landing navigation">
+          <a href="#home">Home</a>
+          <a href="#services">Services</a>
+          <a href="#about">About</a>
+        </nav>
+        <div className="landing-nav-actions">
+          <button type="button" className="landing-login-button" onClick={onLogin}>
+            Client Login <ArrowRight size={15} />
+          </button>
+        </div>
+      </header>
+
+      <section className="landing-hero" ref={heroRef}>
+        <div className="landing-hero-inner">
+          <motion.div className="landing-hero-copy" style={{ y: heroCopyY }}>
+            <motion.div
+              className="landing-kicker"
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.65, ease: 'easeOut' }}
+            >
+              <span /> BESPOKE AUTOMOTIVE CARE · COLOMBO
+            </motion.div>
+
+            <motion.h1
+              initial={{ opacity: 0, y: 26 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.85, delay: 0.12, ease: 'easeOut' }}
+            >
+              PRECISION IN EVERY PIXEL.{' '}
+              <span>PERFORMANCE IN EVERY PART.</span>
+            </motion.h1>
+
+            <motion.p
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.8, delay: 0.24, ease: 'easeOut' }}
+            >
+              Theekshana Motors unites master mechanical craftsmanship with real-time digital vehicle inspections, live bay telemetry, and effortless client approvals.
+            </motion.p>
+
+            <motion.div
+              className="landing-hero-actions"
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.75, delay: 0.36, ease: 'easeOut' }}
+            >
+              <button type="button" className="landing-cta-gold" onClick={onLogin}>
+                Client Login <ArrowRight size={16} />
+              </button>
+              <a href="#services" className="landing-cta-ghost">
+                Explore Services
+              </a>
+            </motion.div>
+
+            <motion.div
+              className="landing-hero-meta"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.9, delay: 0.48 }}
+            >
+              <span><ShieldCheck size={14} /> Photo-verified DVI</span>
+              <span><Activity size={14} /> Live stage tracking</span>
+              <span><Sparkles size={14} /> Concierge billing</span>
+            </motion.div>
+          </motion.div>
+
+          <motion.div
+            className="landing-hero-stage"
+            style={{ y: heroStageY }}
+            initial={{ opacity: 0, scale: 0.94 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 1.0, delay: 0.18, ease: 'easeOut' }}
+          >
+            <div className="landing-stage-ring" aria-hidden="true" />
+            <Suspense fallback={<div className="landing-stage-loading">Initializing 3D showcase…</div>}>
+              <HeroWheel3D />
+            </Suspense>
+            <div className="landing-stage-caption">
+              <span>FORGED ALLOY · CARBON-CERAMIC</span>
+              <strong>Interactive 3D Assembly</strong>
+            </div>
+          </motion.div>
+        </div>
+      </section>
+
+      <section className="landing-section" id="services">
+        <motion.div
+          className="landing-section-head"
+          initial={{ opacity: 0, y: 28 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.3 }}
+          transition={{ duration: 0.65, ease: 'easeOut' }}
+        >
+          <div className="landing-kicker"><span /> OUR SERVICES</div>
+          <h2>Engineered for drivers who demand clarity.</h2>
+          <p>Every appointment is backed by transparent digital diagnostics and factory-grade workshop discipline.</p>
+        </motion.div>
+
+        <div className="landing-services-grid">
+          {landingServices.map((service, index) => {
+            const Icon = service.icon
+            return (
+              <motion.article
+                key={service.title}
+                className="landing-service-card"
+                initial={{ opacity: 0, y: 28, scale: 0.98 }}
+                whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                viewport={{ once: true, amount: 0.25 }}
+                transition={{ duration: 0.55, delay: index * 0.08, ease: 'easeOut' }}
+              >
+                <div className="landing-service-top">
+                  <span className="landing-service-icon"><Icon size={19} strokeWidth={1.8} /></span>
+                  <span className="landing-service-tag">{service.tag}</span>
+                </div>
+                <h3>{service.title}</h3>
+                <p>{service.description}</p>
+              </motion.article>
+            )
+          })}
+        </div>
+      </section>
+
+      <section className="landing-section landing-about" id="about">
+        <motion.div
+          className="landing-about-grid"
+          initial={{ opacity: 0, y: 28 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.25 }}
+          transition={{ duration: 0.65, ease: 'easeOut' }}
+        >
+          <div className="landing-about-copy">
+            <div className="landing-kicker"><span /> WHY CHOOSE US</div>
+            <h2>Luxury workshop transparency, built from the bay floor up.</h2>
+            <p>
+              Traditional garages leave vehicle owners guessing. At Theekshana Motors, technicians document every finding with high-resolution imagery, customers approve repairs on their terms, and live progress milestones update automatically.
+            </p>
+            <button type="button" className="landing-cta-ghost" onClick={onRegister}>
+              Create Client Account <ArrowRight size={15} />
+            </button>
+          </div>
+
+          <div className="landing-stats-grid">
+            {landingStats.map((stat, index) => {
+              const Icon = stat.icon
+              return (
+                <motion.div
+                  key={stat.label}
+                  className="landing-stat-card"
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  whileInView={{ opacity: 1, scale: 1 }}
+                  viewport={{ once: true, amount: 0.3 }}
+                  transition={{ duration: 0.5, delay: index * 0.08, ease: 'easeOut' }}
+                >
+                  <div className="landing-stat-icon"><Icon size={17} /></div>
+                  <strong>{stat.value}</strong>
+                  <span>{stat.label}</span>
+                  <small>{stat.detail}</small>
+                </motion.div>
+              )
+            })}
+          </div>
+        </motion.div>
+      </section>
+
+      <section className="landing-section" id="fleet">
+        <motion.div
+          className="landing-section-head"
+          initial={{ opacity: 0, y: 28 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.3 }}
+          transition={{ duration: 0.65, ease: 'easeOut' }}
+        >
+          <div className="landing-kicker"><span /> GALLERY &amp; STUDIO</div>
+          <h2>Inside the Theekshana Motors atelier.</h2>
+          <p>Purpose-built service bays designed for precision mechanical care and executive peace of mind.</p>
+        </motion.div>
+
+        <div className="landing-fleet-grid">
+          {landingFleet.map((item, index) => (
+            <motion.article
+              key={item.title}
+              className="landing-fleet-card"
+              initial={{ opacity: 0, y: 30, scale: 0.97 }}
+              whileInView={{ opacity: 1, y: 0, scale: 1 }}
+              viewport={{ once: true, amount: 0.2 }}
+              transition={{ duration: 0.6, delay: index * 0.1, ease: 'easeOut' }}
+            >
+              <div className="landing-fleet-media">
+                <img src={item.image} alt={item.title} loading="lazy" />
+              </div>
+              <div className="landing-fleet-body">
+                <span>{item.kicker}</span>
+                <h3>{item.title}</h3>
+                <p>{item.caption}</p>
+              </div>
+            </motion.article>
+          ))}
+        </div>
+      </section>
+
+      <section className="landing-cta-section">
+        <motion.div
+          className="landing-cta-card"
+          initial={{ opacity: 0, y: 26, scale: 0.98 }}
+          whileInView={{ opacity: 1, y: 0, scale: 1 }}
+          viewport={{ once: true, amount: 0.3 }}
+          transition={{ duration: 0.7, ease: 'easeOut' }}
+        >
+          <div className="landing-kicker"><span /> PRIVATE CLIENT PORTAL</div>
+          <h2>Ready for service without the guesswork?</h2>
+          <p>Register your vehicle in seconds, review digital inspection reports, and track every repair stage live.</p>
+          <div className="landing-cta-buttons">
+            <button type="button" className="landing-cta-gold" onClick={onRegister}>
+              Get Started <ArrowRight size={16} />
+            </button>
+            <button type="button" className="landing-cta-ghost" onClick={onLogin}>
+              Client Login
+            </button>
+          </div>
+        </motion.div>
+      </section>
+
+      <footer className="landing-footer">
+        <span>© {currentYear} Theekshana Motors</span>
+        <span>Precision Automotive Care · Colombo, Sri Lanka</span>
+      </footer>
+    </div>
+  )
+}
+
+function AuthScreen({
+  onAuthenticated,
+  notice,
+  initialMode = 'login',
+  onBack,
+}: {
+  onAuthenticated: (user: User, token: string, refreshToken: string) => void
+  notice: string
+  initialMode?: 'login' | 'register'
+  onBack?: () => void
+}) {
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [form, setForm] = useState({ fullName: '', email: '', password: '', phone: '' })
@@ -674,7 +1044,10 @@ function AuthScreen({ onAuthenticated, notice }: { onAuthenticated: (user: User,
 
   return (
     <div className="auth-page">
-      <div className="auth-brand"><div className="brand-mark"><Wrench size={20} /></div><div><div className="brand-name">THEEKSHANA</div><div className="brand-subtitle">MOTORS · GARAGE</div></div></div>
+      <div className="auth-topbar">
+        <div className="auth-brand"><div className="brand-mark"><Wrench size={20} /></div><div><div className="brand-name">THEEKSHANA</div><div className="brand-subtitle">MOTORS · GARAGE</div></div></div>
+        {onBack && <button type="button" className="button button-outline" onClick={onBack}><ChevronLeft size={15} /> Back to showcase</button>}
+      </div>
       <div className="auth-layout">
         <section className="auth-story">
           <div className="story-kicker"><span /> WORKSHOP OPERATIONS, REIMAGINED</div>
@@ -706,7 +1079,7 @@ function AuthScreen({ onAuthenticated, notice }: { onAuthenticated: (user: User,
   )
 }
 
-function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onClearError, onClearNotice,
+function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onClearError, onClearNotice, onNotice, onRefresh,
   onAddVehicle, onRequestService, onSignOut }: {
   user: User
   vehicles: Vehicle[]
@@ -716,6 +1089,8 @@ function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onCle
   notice: string
   onClearError: () => void
   onClearNotice: () => void
+  onNotice: (message: string) => void
+  onRefresh: () => Promise<void>
   onAddVehicle: () => void
   onRequestService: () => void
   onSignOut: () => void
@@ -724,6 +1099,15 @@ function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onCle
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [invoicesLoading, setInvoicesLoading] = useState(false)
   const [invoiceError, setInvoiceError] = useState('')
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null)
+  const [inspectionsByJob, setInspectionsByJob] = useState<Record<string, InspectionItem[]>>({})
+  const [inspectionLoadingJobId, setInspectionLoadingJobId] = useState<string | null>(null)
+  const [inspectionErrorByJob, setInspectionErrorByJob] = useState<Record<string, string>>({})
+  const [busyInspectionId, setBusyInspectionId] = useState<string | null>(null)
+  const [notifications, setNotifications] = useState<CustomerNotification[]>([])
+  const [notificationsLoading, setNotificationsLoading] = useState(true)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const notificationRef = useRef<HTMLDivElement>(null)
 
   const loadInvoices = useCallback(async () => {
     setInvoicesLoading(true)
@@ -737,6 +1121,115 @@ function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onCle
     }
   }, [])
 
+  const loadNotifications = useCallback(async () => {
+    try {
+      const result = await api<CustomerNotification[]>('/notifications')
+      setNotifications(result)
+    } catch {
+      // Keep existing notifications if background refresh fails
+    } finally {
+      setNotificationsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadNotifications()
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadNotifications()
+        void onRefresh()
+      }
+    }, 15_000)
+    return () => window.clearInterval(interval)
+  }, [loadNotifications, onRefresh])
+
+  useEffect(() => {
+    if (!notificationsOpen) return
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && !notificationRef.current?.contains(event.target)) {
+        setNotificationsOpen(false)
+      }
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotificationsOpen(false)
+    }
+    document.addEventListener('mousedown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [notificationsOpen])
+
+  const unreadCount = useMemo(
+    () => notifications.filter((item) => !item.isRead).length,
+    [notifications],
+  )
+
+  const toggleNotifications = useCallback(async () => {
+    const nextOpen = !notificationsOpen
+    setNotificationsOpen(nextOpen)
+    if (!nextOpen) return
+    try {
+      const latest = await api<CustomerNotification[]>('/notifications')
+      setNotifications(latest)
+      setNotificationsLoading(false)
+      const unreadItems = latest.filter((item) => !item.isRead)
+      if (unreadItems.length > 0) {
+        await Promise.allSettled(
+          unreadItems.map((item) => api<CustomerNotification>(`/notifications/${item.id}/read`, { method: 'PATCH' })),
+        )
+        setNotifications((current) => current.map((item) => ({ ...item, isRead: true })))
+      }
+    } catch {
+      // Leave existing notifications visible if refresh fails
+    }
+  }, [notificationsOpen])
+
+  const toggleJobInspections = useCallback(async (jobId: string) => {
+    if (expandedJobId === jobId) {
+      setExpandedJobId(null)
+      return
+    }
+    setExpandedJobId(jobId)
+    setInspectionLoadingJobId(jobId)
+    setInspectionErrorByJob((current) => ({ ...current, [jobId]: '' }))
+    try {
+      const items = await api<InspectionItem[]>(`/jobs/${jobId}/inspections`)
+      setInspectionsByJob((current) => ({ ...current, [jobId]: items }))
+    } catch (reason) {
+      setInspectionErrorByJob((current) => ({
+        ...current,
+        [jobId]: (reason as ApiError).message || 'Could not load inspection items.',
+      }))
+    } finally {
+      setInspectionLoadingJobId((current) => (current === jobId ? null : current))
+    }
+  }, [expandedJobId])
+
+  const decideInspection = useCallback(async (jobId: string, inspectionId: string, status: 'APPROVED' | 'DECLINED') => {
+    setBusyInspectionId(inspectionId)
+    setInspectionErrorByJob((current) => ({ ...current, [jobId]: '' }))
+    try {
+      const updated = await api<InspectionItem>(`/inspections/${inspectionId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
+      setInspectionsByJob((current) => ({
+        ...current,
+        [jobId]: (current[jobId] ?? []).map((item) => (item.id === inspectionId ? updated : item)),
+      }))
+      onNotice(status === 'APPROVED' ? 'Inspection item approved.' : 'Inspection item declined.')
+    } catch (reason) {
+      setInspectionErrorByJob((current) => ({
+        ...current,
+        [jobId]: (reason as ApiError).message || 'Could not update inspection status.',
+      }))
+    } finally {
+      setBusyInspectionId(null)
+    }
+  }, [onNotice])
+
   return <div className="customer-portal">
     <header className="customer-portal-header">
       <div className="customer-portal-brand">
@@ -744,6 +1237,52 @@ function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onCle
         <span><strong>THEEKSHANA</strong><small>MOTORS · CUSTOMER PORTAL</small></span>
       </div>
       <div className="customer-portal-account">
+        <div className="notification-wrap" ref={notificationRef}>
+          <button
+            type="button"
+            className="icon-button notification-button"
+            aria-label="Notifications"
+            aria-expanded={notificationsOpen}
+            onClick={() => void toggleNotifications()}
+          >
+            <Bell size={18} />
+            {unreadCount > 0 && (
+              <span className="customer-notification-badge" aria-label={`${unreadCount} unread notifications`}>
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </button>
+          {notificationsOpen && (
+            <div className="notification-panel customer-notification-panel" role="dialog" aria-label="Notifications">
+              <div className="notification-panel-head">
+                <div><strong>Notifications</strong><span>Vehicle status updates</span></div>
+                <button type="button" className="icon-button" onClick={() => setNotificationsOpen(false)} aria-label="Close notifications"><X size={16} /></button>
+              </div>
+              {notificationsLoading ? (
+                <div className="customer-notification-loading">Loading notifications…</div>
+              ) : notifications.length ? (
+                <div className="notification-list">
+                  {notifications.map((item) => (
+                    <div className={`customer-notification-item ${!item.isRead ? 'is-unread' : ''}`} key={item.id}>
+                      <span className="notification-item-icon notification-gold"><CarFront size={15} /></span>
+                      <span className="notification-item-copy">
+                        <strong>{item.message}</strong>
+                        <small>{dateTime.format(new Date(item.createdAt))}</small>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="notification-empty">
+                  <span className="notification-empty-icon"><Check size={17} /></span>
+                  <strong>All caught up</strong>
+                  <span>You’ll see updates here when your vehicle status changes.</span>
+                </div>
+              )}
+              <div className="notification-foot">Status updates refresh automatically while this portal is open.</div>
+            </div>
+          )}
+        </div>
         <div className="avatar avatar-small">{initials(user.fullName)}</div>
         <span>{user.fullName}</span>
         <button className="button button-outline" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
@@ -776,15 +1315,44 @@ function CustomerDashboard({ user, vehicles, jobs, loading, error, notice, onCle
       </section>}
 
       {tab === 'history' && <section className="customer-portal-section" role="tabpanel">
-        <div className="customer-section-heading"><div><h2>Service History</h2><p>Past and current work for your vehicles.</p></div></div>
+        <div className="customer-section-heading"><div><h2>Service History</h2><p>Past and current work for your vehicles. Click a job to review DVI items.</p></div></div>
         {loading ? <div className="loading-state">Loading service history…</div>
-          : jobs.length ? <div className="customer-job-list">{jobs.map((job) => <article className="customer-job-card" key={job.id}>
-            <div className="customer-job-card-heading"><div><span className="customer-job-vehicle">{job.vehicleLabel}</span><span className="customer-job-id">Job #{job.id.slice(-6).toUpperCase()}</span></div><StatusBadge status={job.status} /></div>
-            <p className="customer-job-service">{job.requestedService}</p>
-            <div className="customer-job-meta"><span><CalendarDays size={14} />{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Appointment not scheduled'}</span><span>Mechanic: {job.assignedMechanicName || 'Not yet assigned'}</span></div>
-            {job.diagnosticNote && <div className="customer-job-note"><strong>Diagnostic note</strong><span>{job.diagnosticNote}</span></div>}
-            {job.damagePhotos?.length > 0 && <div className="customer-job-photo-list" aria-label="Damage photos">{job.damagePhotos.map((url) => <ImagePreview key={url} url={url} alt="Vehicle damage" className="customer-job-photo" />)}</div>}
-          </article>)}</div>
+          : jobs.length ? <div className="customer-job-list">{jobs.map((job) => {
+            const isExpanded = expandedJobId === job.id
+            const items = inspectionsByJob[job.id] ?? []
+            const isInspecting = inspectionLoadingJobId === job.id
+            const dviError = inspectionErrorByJob[job.id]
+            return <article className={`customer-job-card ${isExpanded ? 'customer-job-card-expanded' : ''}`} key={job.id}>
+              <button type="button" className="customer-job-toggle" aria-expanded={isExpanded} onClick={() => void toggleJobInspections(job.id)}>
+                <div className="customer-job-card-heading"><div><span className="customer-job-vehicle">{job.vehicleLabel}</span><span className="customer-job-id">Job #{job.id.slice(-6).toUpperCase()}</span></div><div className="customer-job-heading-right"><StatusBadge status={job.status} /><ChevronDown size={15} className={`customer-job-chevron ${isExpanded ? 'is-open' : ''}`} /></div></div>
+                <p className="customer-job-service">{job.requestedService}</p>
+                <div className="customer-job-meta"><span><CalendarDays size={14} />{job.appointmentAt ? dateTime.format(new Date(job.appointmentAt)) : 'Appointment not scheduled'}</span><span>Mechanic: {job.assignedMechanicName || 'Not yet assigned'}</span><span className="customer-job-dvi-hint">Track progress &amp; DVI</span></div>
+                {job.diagnosticNote && <div className="customer-job-note"><strong>Diagnostic note</strong><span>{job.diagnosticNote}</span></div>}
+                {job.damagePhotos?.length > 0 && <div className="customer-job-photo-list" aria-label="Damage photos">{job.damagePhotos.map((url) => <ImagePreview key={url} url={url} alt="Vehicle damage" className="customer-job-photo" />)}</div>}
+              </button>
+              {isExpanded && <div className="customer-dvi-section">
+                <ServiceProgressStepper status={job.status} inspectionCount={items.length} />
+                <div className="customer-dvi-head"><strong>Digital Vehicle Inspection (DVI)</strong><span>{items.length} {items.length === 1 ? 'item' : 'items'}</span></div>
+                {dviError && <div className="form-error" role="alert">{dviError}</div>}
+                {isInspecting ? <div className="loading-state">Loading inspection items…</div>
+                  : items.length ? <div className="dvi-item-list">{items.map((item) => <div className="dvi-item-card" key={item.id}>
+                    <div className="dvi-item-media">{item.photoUrl ? <ImagePreview url={item.photoUrl} alt={item.partName} className="dvi-item-photo" /> : <span className="dvi-item-placeholder"><Wrench size={17} /></span>}</div>
+                    <div className="dvi-item-body">
+                      <div className="dvi-item-top"><strong>{item.partName}</strong><InspectionStatusBadge status={item.status} /></div>
+                      {item.description && <p className="dvi-item-desc">{item.description}</p>}
+                      <div className="dvi-item-footer">
+                        <span className="dvi-item-cost">Estimated cost: <strong>{currency.format(item.estimatedCost)}</strong></span>
+                        <div className="dvi-decision-actions">
+                          <button type="button" className="button dvi-approve-button" disabled={busyInspectionId === item.id || item.status === 'APPROVED'} onClick={() => void decideInspection(job.id, item.id, 'APPROVED')}><Check size={14} /> Approve</button>
+                          <button type="button" className="button dvi-decline-button" disabled={busyInspectionId === item.id || item.status === 'DECLINED'} onClick={() => void decideInspection(job.id, item.id, 'DECLINED')}><X size={14} /> Decline</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>)}</div>
+                    : !dviError && <div className="dvi-empty">No inspection items reported for this job yet.</div>}
+              </div>}
+            </article>
+          })}</div>
             : <div className="panel page-empty"><div className="empty-icon"><ClipboardList size={21} /></div><h3>No service history yet</h3><p>Service requests for your vehicles will appear here.</p><button className="button button-dark" onClick={onRequestService}><Plus size={16} /> Request a service</button></div>}
       </section>}
 
@@ -905,7 +1473,7 @@ function Overview(props: {
   )
 }
 
-function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, onCreateInvoice, onUploadPhotos, onRemovePhoto, photoBusyJobId }: {
+function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, onCreateInvoice, onInspect, onUploadPhotos, onRemovePhoto, photoBusyJobId }: {
   jobs: Job[]
   user: User
   onStatus: (job: Job, status: JobStatus) => void
@@ -913,6 +1481,7 @@ function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, o
   onAssign: (job: Job) => void
   onEditDiagnostic: (job: Job) => void
   onCreateInvoice: (job: Job) => void
+  onInspect: (job: Job) => void
   onUploadPhotos: (job: Job, files: File[]) => void
   onRemovePhoto: (job: Job, photoUrl: string) => void
   photoBusyJobId: string | null
@@ -927,19 +1496,20 @@ function JobCards({ jobs, user, onStatus, loading, onAssign, onEditDiagnostic, o
         })
       }} /></div></div></div>
       {loading ? <div className="loading-state">Loading job cards…</div> : jobs.length ? <JobTable jobs={jobs} user={user} onStatus={onStatus}
-        onAssign={onAssign} onEditDiagnostic={onEditDiagnostic} onCreateInvoice={onCreateInvoice} onUploadPhotos={onUploadPhotos}
+        onAssign={onAssign} onEditDiagnostic={onEditDiagnostic} onCreateInvoice={onCreateInvoice} onInspect={onInspect} onUploadPhotos={onUploadPhotos}
         onRemovePhoto={onRemovePhoto} photoBusyJobId={photoBusyJobId} expanded /> : <div className="empty-table"><div className="empty-icon"><ClipboardList size={20} /></div><div><strong>No job cards to show</strong><span>Service appointments will appear here when requested.</span></div></div>}
     </div>
   </section>
 }
 
-function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateInvoice, onUploadPhotos, onRemovePhoto, photoBusyJobId, expanded = false }: {
+function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateInvoice, onInspect, onUploadPhotos, onRemovePhoto, photoBusyJobId, expanded = false }: {
   jobs: Job[]
   user: User
   onStatus: (job: Job, status: JobStatus) => void
   onAssign?: (job: Job) => void
   onEditDiagnostic?: (job: Job) => void
   onCreateInvoice?: (job: Job) => void
+  onInspect?: (job: Job) => void
   onUploadPhotos?: (job: Job, files: File[]) => void
   onRemovePhoto?: (job: Job, photoUrl: string) => void
   photoBusyJobId?: string | null
@@ -949,12 +1519,13 @@ function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateIn
   const canEditDiagnostic = expanded && (user.role === 'ADMIN' || user.role === 'MECHANIC')
   const canManagePhotos = expanded && user.role !== 'CUSTOMER'
   const canCreateInvoice = expanded && (user.role === 'ADMIN' || user.role === 'RECEPTIONIST')
+  const canInspect = expanded && user.role !== 'CUSTOMER'
   return <div className={`table-scroll ${expanded ? 'table-scroll-expanded' : ''}`}><table className={`data-table ${expanded ? 'job-card-table' : ''}`}>
     <thead><tr><th className="job-vehicle-column">VEHICLE / CUSTOMER</th><th className="job-service-column">SERVICE REQUEST</th><th className="job-appointment-column">APPOINTMENT</th><th className="job-status-column">STATUS</th><th className="job-mechanic-column">MECHANIC</th>
       {expanded && <th className="job-diagnostic-column">DIAGNOSTIC NOTE</th>}
       {expanded && <th className="job-photos-column">DAMAGE PHOTOS</th>}
       {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <th className="job-update-column action-heading">UPDATE</th>}
-      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice) && <th className="job-actions-column action-heading">ACTIONS</th>}</tr></thead>
+      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice || canInspect) && <th className="job-actions-column action-heading">ACTIONS</th>}</tr></thead>
     <tbody>{jobs.map((job, index) => <tr key={job.id} data-job-row data-search={`${job.vehicleLabel} ${job.requestedService} ${job.status}`.toLowerCase()}>
       <td className="job-vehicle-column"><div className="vehicle-cell"><div className={`vehicle-icon vehicle-icon-${index % 4}`}><CarFront size={17} /></div><div><strong>{job.vehicleLabel.split(' · ')[0]}</strong><span>{job.vehicleLabel.split(' · ')[1] ?? 'Vehicle'}</span></div></div></td>
       <td className="job-service-column"><span className="service-name">{job.requestedService}</span><span className="service-id">#{job.id.slice(-6).toUpperCase()}</span></td>
@@ -975,10 +1546,14 @@ function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateIn
           : <span className="no-photos">No photos</span>}
       </td>}
       {(user.role === 'ADMIN' || user.role === 'MECHANIC') && <td className="action-cell job-update-column"><select aria-label={`Update status for ${job.vehicleLabel}`} value={job.status} onChange={(event) => onStatus(job, event.target.value as JobStatus)}>{Object.entries(statusNames).map(([status, name]) => <option key={status} value={status}>{name}</option>)}</select></td>}
-      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice) && <td className="action-cell job-actions-column">
+      {(canAssign || canEditDiagnostic || canManagePhotos || canCreateInvoice || canInspect) && <td className="action-cell job-actions-column">
         <details className="job-actions-menu">
           <summary aria-label={`Actions for ${job.vehicleLabel}`} title="Actions"><MoreHorizontal size={18} /></summary>
           <div className="job-actions-dropdown" role="menu">
+            {canInspect && <button type="button" className="job-action-option" role="menuitem" onClick={(event) => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              onInspect?.(job)
+            }}><ShieldCheck size={14} />DVI / Inspections</button>}
             {canAssign && <button type="button" className="job-action-option" role="menuitem" onClick={(event) => {
               event.currentTarget.closest('details')?.removeAttribute('open')
               onAssign?.(job)
@@ -1009,35 +1584,93 @@ function JobTable({ jobs, user, onStatus, onAssign, onEditDiagnostic, onCreateIn
   </table></div>
 }
 
+const trackingSteps = [
+  { key: 'checked_in', label: 'Checked In' },
+  { key: 'inspecting', label: 'Inspecting' },
+  { key: 'repairing', label: 'Repairing' },
+  { key: 'ready', label: 'Ready' },
+  { key: 'completed', label: 'Completed' },
+] as const
+
+function ServiceProgressStepper({ status, inspectionCount }: { status: JobStatus; inspectionCount: number }) {
+  const activeIndex = status === 'PENDING_APPOINTMENT' ? -1
+    : status === 'CHECKED_IN' ? (inspectionCount > 0 ? 1 : 0)
+      : status === 'IN_PROGRESS' || status === 'AWAITING_PARTS' ? 2
+        : status === 'QUALITY_CHECK' ? 3
+          : 4
+
+  const statusNote = status === 'PENDING_APPOINTMENT' ? 'Appointment requested · awaiting check-in'
+    : status === 'AWAITING_PARTS' ? 'Waiting on replacement parts'
+      : status === 'QUALITY_CHECK' ? 'Final quality inspection underway'
+        : status === 'COMPLETED' ? 'Service complete · ready for handover'
+          : status === 'DELIVERED' ? 'Vehicle handed over'
+            : null
+
+  return (
+    <div className="service-stepper" aria-label="Service progress tracker">
+      <div className="service-stepper-head">
+        <strong>Service Progress</strong>
+        {statusNote && <span>{statusNote}</span>}
+      </div>
+      <ol className="service-stepper-track">
+        {trackingSteps.map((step, index) => {
+          const isCompleted = activeIndex > index || (status === 'DELIVERED' && index === trackingSteps.length - 1)
+          const isCurrent = activeIndex === index && status !== 'DELIVERED'
+          return (
+            <li
+              key={step.key}
+              className={`service-step ${isCompleted ? 'is-completed' : ''} ${isCurrent ? 'is-current' : ''}`}
+              aria-current={isCurrent ? 'step' : undefined}
+            >
+              <div className="service-step-node">
+                {isCompleted ? <Check size={12} strokeWidth={2.5} /> : <span>{index + 1}</span>}
+              </div>
+              <span className="service-step-label">{step.label}</span>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
 function StatusBadge({ status }: { status: JobStatus }) {
   return <span className={`status-badge status-${status.toLowerCase()}`}><i />{statusNames[status]}</span>
 }
 
+function InspectionStatusBadge({ status }: { status: InspectionStatus }) {
+  return <span className={`status-badge inspection-status-${status.toLowerCase()}`}><i />{status}</span>
+}
+
 function ImagePreview({ url, alt, className }: { url: string; alt: string; className: string }) {
+  const isDataUri = url.startsWith('data:')
   const [src, setSrc] = useState('')
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    if (isDataUri) return
     let active = true
     void api<string>(url)
       .then((dataUri) => { if (active) setSrc(dataUri) })
       .catch(() => { if (active) setFailed(true) })
     return () => { active = false }
-  }, [url])
+  }, [isDataUri, url])
 
+  if (isDataUri) return <img className={className} src={url} alt={alt} />
   if (failed) return <span className={`${className} image-unavailable`}>Image unavailable</span>
   return src ? <img className={className} src={src} alt={alt} /> : <span className={`${className} image-loading`}>Loading…</span>
 }
 
-function ImagePicker({ imageUrl, uploading, error, onSelect, onRemove }: {
+function ImagePicker({ imageUrl, uploading, error, onSelect, onRemove, label = 'Part image' }: {
   imageUrl: string | null
   uploading: boolean
   error: string
   onSelect: (file: File) => void
   onRemove: () => void
+  label?: string
 }) {
   return <div className="image-upload-panel">
-    <span className="image-upload-title">Part image <small>OPTIONAL</small></span>
+    <span className="image-upload-title">{label} <small>OPTIONAL</small></span>
     {imageUrl
       ? <ImagePreview key={imageUrl} url={imageUrl} alt="Spare part preview" className="part-image-preview" />
       : <div className="image-upload-empty"><Package size={18} /><span>No image selected</span></div>}
@@ -1227,6 +1860,117 @@ function VehicleMini({ vehicle }: { vehicle: Vehicle }) {
 
 function QuickAction({ icon: Icon, title, caption, onClick, tone }: { icon: typeof Plus; title: string; caption: string; onClick: () => void; tone: string }) {
   return <button className="quick-action" onClick={onClick}><span className={`quick-action-icon quick-${tone}`}><Icon size={17} /></span><span className="quick-action-copy"><strong>{title}</strong><span>{caption}</span></span><ArrowRight className="quick-arrow" size={16} /></button>
+}
+
+function DviInspectionModal({ job, onClose, onNotice }: {
+  job: Job
+  onClose: () => void
+  onNotice: (message: string) => void
+}) {
+  const [items, setItems] = useState<InspectionItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [partName, setPartName] = useState('')
+  const [description, setDescription] = useState('')
+  const [estimatedCost, setEstimatedCost] = useState('')
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [imageError, setImageError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void api<InspectionItem[]>(`/jobs/${job.id}/inspections`)
+      .then((result) => { if (active) setItems(result) })
+      .catch((reason: unknown) => {
+        if (active) setLoadError((reason as ApiError).message || 'Could not load inspection items.')
+      })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [job.id])
+
+  async function selectPhoto(file: File) {
+    setUploadingImage(true)
+    setImageError('')
+    try {
+      setPhotoUrl(await uploadImage(file))
+    } catch (reason) {
+      setImageError(reason instanceof Error ? reason.message : 'Could not upload this image.')
+    } finally {
+      setUploadingImage(false)
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setSubmitError('')
+    try {
+      const created = await api<InspectionItem>(`/jobs/${job.id}/inspections`, {
+        method: 'POST',
+        body: JSON.stringify({
+          partName,
+          description,
+          photoUrl,
+          estimatedCost: Number(estimatedCost),
+        }),
+      })
+      setItems((current) => [created, ...current])
+      setPartName('')
+      setDescription('')
+      setEstimatedCost('')
+      setPhotoUrl(null)
+      onNotice('DVI inspection item added.')
+    } catch (reason) {
+      setSubmitError((reason as ApiError).message || 'Could not add inspection item.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="dvi-modal-title">
+      <div className="modal-heading">
+        <div>
+          <div className="eyebrow"><span className="eyebrow-line" />DIGITAL VEHICLE INSPECTION</div>
+          <h2 id="dvi-modal-title">DVI / Inspections</h2>
+        </div>
+        <button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button>
+      </div>
+      <div className="modal-hint"><strong>{job.vehicleLabel}</strong> · {job.requestedService}</div>
+
+      <div className="dvi-modal-section">
+        <div className="dvi-modal-subhead"><strong>Recorded inspection items</strong><span>{items.length}</span></div>
+        {loadError && <div className="form-error" role="alert">{loadError}</div>}
+        {loading ? <div className="loading-state">Loading inspection items…</div>
+          : items.length ? <div className="dvi-item-list">{items.map((item) => <div className="dvi-item-card" key={item.id}>
+            <div className="dvi-item-media">{item.photoUrl ? <ImagePreview url={item.photoUrl} alt={item.partName} className="dvi-item-photo" /> : <span className="dvi-item-placeholder"><Wrench size={17} /></span>}</div>
+            <div className="dvi-item-body">
+              <div className="dvi-item-top"><strong>{item.partName}</strong><InspectionStatusBadge status={item.status} /></div>
+              {item.description && <p className="dvi-item-desc">{item.description}</p>}
+              <div className="dvi-item-footer"><span className="dvi-item-cost">Estimated cost: <strong>{currency.format(item.estimatedCost)}</strong></span></div>
+            </div>
+          </div>)}</div>
+            : !loadError && <div className="dvi-empty">No inspection items added yet.</div>}
+      </div>
+
+      <form className="modal-form dvi-add-form" onSubmit={submit}>
+        <div className="dvi-modal-subhead"><strong>Add damaged part or finding</strong></div>
+        {submitError && <div className="form-error" role="alert">{submitError}</div>}
+        <div className="form-row">
+          <label className="field-label">Part name<input required maxLength={120} placeholder="Front brake pads" value={partName} onChange={(event) => setPartName(event.target.value)} /></label>
+          <label className="field-label">Estimated cost (LKR)<input required type="number" min="0" step="0.01" placeholder="14500" value={estimatedCost} onChange={(event) => setEstimatedCost(event.target.value)} /></label>
+        </div>
+        <label className="field-label">Description / technician notes<textarea rows={3} maxLength={1000} placeholder="Describe the wear, damage, or recommended repair…" value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+        <ImagePicker label="Inspection photo" imageUrl={photoUrl} uploading={uploadingImage} error={imageError} onSelect={selectPhoto} onRemove={() => setPhotoUrl(null)} />
+        <div className="modal-actions">
+          <button type="button" className="button button-quiet" onClick={onClose}>Close</button>
+          <button className="button button-dark" disabled={busy || uploadingImage}>{busy ? 'Adding…' : 'Add inspection item'}<Plus size={15} /></button>
+        </div>
+      </form>
+    </section>
+  </div>
 }
 
 function InvoiceCreateModal({ job, onClose, onSaved }: {

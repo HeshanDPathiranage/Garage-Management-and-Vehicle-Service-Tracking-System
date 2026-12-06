@@ -15,6 +15,7 @@ import java.util.Optional;
 import lk.theekshana.garage.audit.AuditLog;
 import lk.theekshana.garage.audit.AuditLogRepository;
 import lk.theekshana.garage.inventory.SparePartRepository;
+import lk.theekshana.garage.notification.NotificationService;
 import lk.theekshana.garage.user.Role;
 import lk.theekshana.garage.user.User;
 import lk.theekshana.garage.user.UserRepository;
@@ -37,12 +38,14 @@ class JobServiceTest {
     @Mock private AuditLogRepository auditLogs;
     @Mock private MongoTemplate mongoTemplate;
     @Mock private UploadedImageRepository uploadedImages;
+    @Mock private NotificationService notificationService;
 
     private JobService service;
 
     @BeforeEach
     void setUp() {
-        service = new JobService(jobs, vehicles, users, parts, auditLogs, mongoTemplate, uploadedImages);
+        service = new JobService(jobs, vehicles, users, parts, auditLogs, mongoTemplate, uploadedImages,
+                notificationService);
     }
 
     @Test
@@ -166,6 +169,25 @@ class JobServiceTest {
         assertEquals("Mechanic Name", result.assignedMechanicName());
         verify(auditLogs).save(argThat((AuditLog log) -> log.actorRole().equals("RECEPTIONIST")
                 && log.action().equals("JOB_ASSIGNED")));
+    }
+
+    @Test
+    void createsCustomerNotificationWhenJobStatusChanges() {
+        User mechanic = user("mechanic-id", Role.MECHANIC);
+        JobCard currentJob = new JobCard("job-id", "vehicle-id", "customer-id", "mechanic-id", "Repair",
+                Instant.now(), JobStatus.CHECKED_IN, List.of(), List.of(), List.of(), List.of(),
+                null, null, null, Instant.now(), Instant.now(), "admin-id");
+        when(users.findById("mechanic-id")).thenReturn(Optional.of(mechanic));
+        when(jobs.findById("job-id")).thenReturn(Optional.of(currentJob));
+        when(jobs.save(any(JobCard.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(vehicles.findById("vehicle-id")).thenReturn(Optional.of(vehicle()));
+
+        JobDtos.JobView result = service.updateStatus("mechanic-id", "job-id", JobStatus.IN_PROGRESS);
+
+        assertEquals(JobStatus.IN_PROGRESS, result.status());
+        verify(notificationService).createForUser(
+                "customer-id",
+                "Service update for Toyota Corolla (ABC123): status changed to In Progress.");
     }
 
     private void prepareDiagnosticUpdate(Role role, String existingNote) {

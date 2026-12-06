@@ -37,7 +37,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     return;
                 }
                 User user = users.findById(claims.getSubject()).orElse(null);
-                if (user != null && "ACTIVE".equals(user.getStatus())) {
+                if (user != null && user.getRole() != null
+                        && (user.getStatus() == null || "ACTIVE".equalsIgnoreCase(user.getStatus()))) {
                     var auth = new UsernamePasswordAuthenticationToken(
                             user.getId(), null,
                             java.util.List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().name())));

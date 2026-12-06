@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --font-heading: 'Playfair Display', serif;
-  --font-body: 'Plus Jakarta Sans', sans-serif;
+  --font-heading: 'Space Grotesk', sans-serif;
+  --font-body: 'Manrope', sans-serif;
   font-family: var(--font-body);
   color: #242820;
   background: #f6f5f1;
@@ -24,8 +24,9 @@ body {
 }
 h1, h2, h3, h4 {
   font-family: var(--font-heading);
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
 }
 p {
   line-height: 1.6;

@@ -9,12 +9,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import lk.theekshana.garage.auth.JwtAuthenticationFilter;
 import lk.theekshana.garage.auth.JwtService;
 import lk.theekshana.garage.config.SecurityConfig;
+import lk.theekshana.garage.user.Role;
+import lk.theekshana.garage.user.User;
 import lk.theekshana.garage.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +66,28 @@ class InvoiceControllerTest {
                         .content("{\"jobId\":\"job-id\",\"amount\":1250.00}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UNPAID"));
+    }
+
+    @Test
+    void adminWithBearerJwtTokenCanCreateInvoice() throws Exception {
+        Claims claims = Jwts.claims().subject("admin-id").add("tokenUse", "access").add("role", "ADMIN").build();
+        User admin = new User("admin@example.com", "hash", "Garage Administrator", null, Role.ADMIN);
+        admin.setId("admin-id");
+        when(jwtService.parse("valid-admin-token")).thenReturn(claims);
+        when(userRepository.findById("admin-id")).thenReturn(Optional.of(admin));
+        when(invoiceService.create(eq("admin-id"), any(InvoiceDtos.CreateRequest.class)))
+                .thenReturn(new InvoiceDtos.InvoiceView("invoice-id", "job-id",
+                        new BigDecimal("2500.00"), Instant.now(), InvoiceStatus.UNPAID));
+
+        mockMvc.perform(post("/api/invoices")
+                        .header("Authorization", "Bearer valid-admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"jobId\":\"job-id\",\"amount\":2500.00}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.status").value("UNPAID"));
+
+        verify(invoiceService).create(eq("admin-id"), any(InvoiceDtos.CreateRequest.class));
     }
 
     @Test

@@ -66,6 +66,26 @@ class InvoiceServiceTest {
     }
 
     @Test
+    void adminCanCreateUnpaidInvoiceForJobCustomer() {
+        User admin = user("admin-id", Role.ADMIN);
+        when(users.findById("admin-id")).thenReturn(Optional.of(admin));
+        when(jobs.findById("job-id")).thenReturn(Optional.of(job()));
+        when(invoices.save(any(Invoice.class))).thenAnswer(invocation -> {
+            Invoice invoice = invocation.getArgument(0);
+            return new Invoice("invoice-id", invoice.jobId(), invoice.customerId(), invoice.amount(),
+                    invoice.invoiceDate(), invoice.status(), invoice.createdBy());
+        });
+
+        InvoiceDtos.InvoiceView result = service.create("admin-id",
+                new InvoiceDtos.CreateRequest("job-id", new BigDecimal("3500.00")));
+
+        assertEquals("invoice-id", result.id());
+        assertEquals(InvoiceStatus.UNPAID, result.status());
+        verify(auditLogs).save(argThat((AuditLog log) -> log.actorRole().equals("ADMIN")
+                && log.action().equals("INVOICE_CREATED")));
+    }
+
+    @Test
     void listsOnlyInvoicesForAuthenticatedCustomerId() {
         when(users.findById("customer-id")).thenReturn(Optional.of(user("customer-id", Role.CUSTOMER)));
         when(invoices.findByCustomerIdOrderByInvoiceDateDesc("customer-id"))
