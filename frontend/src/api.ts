@@ -1,4 +1,4 @@
-const configuredApiBase = (import.meta.env.VITE_API_URL ?? 'http://localhost:8080').replace(/\/+$/, '')
+const configuredApiBase = (import.meta.env.VITE_API_URL?.trim() || 'http://localhost:8080').replace(/\/+$/, '')
 const API_BASE = /\/api$/i.test(configuredApiBase) ? configuredApiBase : `${configuredApiBase}/api`
 let accessToken: string | null = localStorage.getItem('garage_token')
 let refreshToken: string | null = localStorage.getItem('garage_refresh_token')

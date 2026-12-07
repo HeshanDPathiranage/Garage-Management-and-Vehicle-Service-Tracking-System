@@ -385,7 +385,7 @@ function App() {
     const refreshToken = localStorage.getItem('garage_refresh_token')
     if (refreshToken) {
       try {
-        await api('/auth/logout', {
+        await api('/api/auth/logout', {
           method: 'POST',
           auth: false,
           body: JSON.stringify({ refreshToken }),
@@ -1091,7 +1091,7 @@ function AuthScreen({
       const payload = mode === 'login'
         ? { email: form.email, password: form.password }
         : { fullName: form.fullName, email: form.email, password: form.password, phone: form.phone }
-      const result = await api<{ accessToken: string; refreshToken: string; user: User }>(`/auth/${mode === 'login' ? 'login' : 'register'}`, {
+      const result = await api<{ accessToken: string; refreshToken: string; user: User }>(`/api/auth/${mode === 'login' ? 'login' : 'register'}`, {
         method: 'POST',
         auth: false,
         body: JSON.stringify(payload),
